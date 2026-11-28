@@ -18,13 +18,13 @@
 ## USB Pairing, Recovery & Fallback Surface
 
 - **No fallback AP or captive portal:** Wi-Fi credentials are configured via **Improv over USB** during flashing.
-- **No native network upload OTA in universal builds:** Network firmware push (`platform: esphome`) and unauthenticated `web_server` OTA are disabled in `security_universal.yaml`.
+- **No native network push OTA or always-on web OTA in universal builds:** Encrypted native push (`platform: esphome`) and ESPHome's always-on `ota: platform: web_server` remain disabled in `security_universal.yaml`. Optional custom `.ota.bin` upload (`POST /heatwhisper/ota/upload`) requires `CLAIMED` state, stays `HTTP 403` locked by default, and opens only while **Unlock Firmware Upload** is explicitly turned ON in Home Assistant (5-minute auto-lock, one-shot auto-relock after upload).
 - **Recovery:** If you lose Home Assistant's encryption key, move to a new controller/Wi-Fi network, or need to revoke everything cleanly, plug the board into USB and re-run **Improv over USB** or re-flash/erase flash via USB.
 
 ## Update & Trust Boundaries
 
-- **Universal profile (`packages/security_universal.yaml`, default):** ESP32 / ESP32-S3 builds use ESPHome's `provisioning:` runtime API key exchange during the 15-minute post-boot window and pull firmware updates strictly over HTTPS from the official GitHub Pages release manifest (`packages/ota_update.yaml`), triggered manually from Home Assistant's **Firmware Update** entity (`MD5` is used only as an integrity/corruption check, not cryptographic signing). Pico W updates remain manual USB `.uf2`.
-- **Hardened YAML profile (`packages/security_hardened.yaml`, opt-in):** Users who compile locally and want zero public HTTPS update dependencies or static compile-time secrets can use `security_hardened.yaml` (`!secret heatwhisper_api_key` shared with encrypted native `ota: esphome`, no `http_request`).
+- **Universal profile (`packages/security_universal.yaml`, default):** ESP32 / ESP32-S3 builds use ESPHome's `provisioning:` runtime API key exchange during the 15-minute post-boot window and pull firmware updates strictly over HTTPS from the official GitHub Pages release manifest (`packages/ota_update.yaml`), with an **Update Channel** (`Stable` / `Beta`) selector persisted in flash so Home Assistant users can switch between stable and beta feeds (`MD5` is used only as an integrity/corruption check, not cryptographic signing). When custom firmware is needed without detaching the board, Home Assistant can separately unlock a 5-minute one-shot `.ota.bin` upload window via **Unlock Firmware Upload** (`OTA` partition write, not available when `UNCLAIMED`, on Pico W, or in `hardened` builds). Pico W updates remain manual USB `.uf2`.
+- **Hardened YAML profile (`packages/security_hardened.yaml`, opt-in):** Users who compile locally and want zero public HTTPS update dependencies, zero web firmware upload, or static compile-time secrets can use `security_hardened.yaml` (`!secret heatwhisper_api_key` shared with encrypted native `ota: esphome`, no `http_request`).
 
 ## Reporting a Vulnerability
 

@@ -133,14 +133,19 @@ def _assert_universal(config, *, public_update):
 
     platforms = [item["platform"] for item in config.get("ota", [])]
     updates = [item["platform"] for item in config.get("update", [])]
+    selects = {item.get("name"): item for item in config.get("select", [])}
     if public_update:
         assert platforms == ["http_request"]
         assert updates == ["http_request"]
         assert "http_request" in config
+        assert "Update Channel" in selects
+        assert selects["Update Channel"]["options"] == ["Stable", "Beta"]
+        assert selects["Update Channel"]["restore_value"] is True
     else:
         assert not platforms
         assert not updates
         assert "http_request" not in config
+        assert "Update Channel" not in selects
 
 
 def _assert_hardened(config, *, native_ota=True):

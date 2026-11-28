@@ -9,7 +9,7 @@ All notable changes to HeatWhisper are documented in this file.
 - **Three-state Option A runtime security model (`UNCLAIMED` → `CLAIMED` → `CONTROL`):**
   - Default firmware builds (`security_profile: universal`) ship browser-flashable with ESPHome runtime Noise API provisioning (`api.encryption: {}` + 15-minute `provisioning` window from boot), `improv_serial`, and **no** generic `web_server:`, captive portal/AP fallback, or unauthenticated network upload OTA.
   - Wi-Fi setup and encryption key/secret recovery are USB-only (Improv over USB or USB reflash/erase).
-  - The local register picker (`http://<node>/heatwhisper/registers`) stays locked (`HTTP 403`) until **Unlock Register Picker** is turned ON in Home Assistant (auto-locks after 15 minutes).
+  - **Unlock Register Picker** (`15m` auto-lock) and **Unlock Firmware Upload** (`5m` one-shot auto-lock, ESP32/S3 `universal` only) are strictly independent HA switches; universal ESP32/S3 images also expose an **Update Channel** (`Stable` / `Beta`) selector persisted in flash to switch GitHub Pages HTTPS OTA feeds directly from Home Assistant.
   - All 17 default entities remain read-only sensors until `CLAIMED`, `CONTROL` is explicitly confirmed in the unlocked picker (followed by reboot), and specific registers are saved as writable (`v2` selection opt-in). Register `43005` (degree minutes) remains read-only by default even under `CONTROL`.
   - Optional local YAML builds may use `packages/security_hardened.yaml` (`api.encryption.key` + matching encrypted `ota: esphome`, zero public HTTP update paths). See [NIBE security & migration](docs/nibe-security-migration.md).
 

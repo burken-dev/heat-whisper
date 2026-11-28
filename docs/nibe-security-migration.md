@@ -4,11 +4,11 @@ HeatWhisper uses two compiled security profiles (`universal` default and optiona
 
 | Condition | Effective mode | Network update path | Picker / Pump writes |
 |---|---|---|---|
-| No API encryption key provisioned yet | `UNCLAIMED` | ESP32/S3: manual HTTPS pull (`ota_update.yaml`); Pico W: manual UF2 | Read-only telemetry only; picker locked (`403`) and writes denied |
-| API encryption key provisioned (HA runtime or `hardened` YAML), no valid active grant | `CLAIMED` | ESP32/S3: manual HTTPS pull (`universal`) or encrypted native OTA (`hardened`); Pico W: manual UF2 | Picker edits allowed only while **Unlock Register Picker** is ON in HA; pump writes denied |
-| API key provisioned + valid model/protocol grant (`pending_reboot == 0`) | `CONTROL` | Same as `CLAIMED` | Picker edits gated by **Unlock Register Picker**; pump writes allowed for opted-in rows while model/bus policy permits |
+| No API encryption key provisioned yet | `UNCLAIMED` | ESP32/S3: manual HTTPS pull (`ota_update.yaml`, channel selector defaults to build channel); Pico W: manual UF2 | Read-only telemetry only; picker & web firmware upload locked (`403`) and writes denied |
+| API encryption key provisioned (HA runtime or `hardened` YAML), no valid active grant | `CLAIMED` | ESP32/S3: HA `Update Channel` (`Stable` / `Beta`) HTTPS pull or HA-gated 5-min one-shot `.ota.bin` upload (`universal`), or encrypted native OTA (`hardened`); Pico W: manual UF2 | Picker edits allowed only while **Unlock Register Picker** is ON in HA; web upload only while **Unlock Firmware Upload** is ON in HA; pump writes denied |
+| API key provisioned + valid model/protocol grant (`pending_reboot == 0`) | `CONTROL` | Same as `CLAIMED` | Picker edits & web upload require their own HA unlock switches; pump writes allowed for opted-in rows while model/bus policy permits |
 
-Both profiles keep USB Improv Wi-Fi setup and forbid fallback AP, captive portal, generic `web_server:` entity-control endpoints, and web-upload OTA (`ota: platform: web_server`).
+Both profiles keep USB Improv Wi-Fi setup and forbid fallback AP, captive portal, generic `web_server:` entity-control endpoints, and ESPHome's always-on `ota: platform: web_server`. On ESP32/S3 `universal` images, optional custom `.ota.bin` web upload (`POST /heatwhisper/ota/upload`) is gated separately behind `Unlock Firmware Upload` (5-minute timeout, one-shot auto-relock).
 
 ## How Option A works (universal browser-flash)
 
@@ -60,7 +60,7 @@ Upgrade an existing beta device through its current OTA path, or flash via USB:
 
 - **Local network model:** HeatWhisper is for trusted home LANs behind a firewall; never expose it directly to the internet (port 80 is plain HTTP).
 - **Port 80 protection:** Generic ESPHome `web_server:` is excluded in `universal` mode so no unauthenticated REST entity-control endpoints exist; mutating picker endpoints return `403` whenever `UNCLAIMED` or locked, and auto-lock after 15 minutes.
-- **Universal public update:** On ESP32/S3 universal builds, `ota_update.yaml` triggers only via the encrypted HA `Firmware Update` entity from the fixed HTTPS GitHub Pages manifest (`MD5` is a corruption check, not cryptographic signing).
+- **Channel switching & custom `.ota.bin` upload:** On ESP32/S3 `universal` builds, Home Assistant exposes **Update Channel** (`Stable` / `Beta`, persisted in flash) to pull releases over HTTPS from the selected GitHub Pages manifest (`MD5` is a corruption check, not cryptographic signing). When testing custom/local `.ota.bin` firmware without detaching the board, turn ON **Unlock Firmware Upload** in Home Assistant (strictly separate from **Unlock Register Picker**; requires `CLAIMED`, auto-locks after 5 minutes, and one-shot auto-relocks on upload completion/failure), upload via the **Custom Firmware Upload (.ota.bin)** box on `http://<node>/heatwhisper/registers`, and let the ESP reboot automatically.
 - **Trusted administrators:** Anyone with physical USB access or the provisioned Home Assistant API encryption key is a trusted administrator.
 
 ## Recovery matrix

@@ -17,6 +17,7 @@
 #include "safety.h"
 #include "write_queue.h"
 #include "write_status.h"
+#include <atomic>
 #include <queue>
 #include <deque>
 #include <string>
@@ -86,6 +87,13 @@ class HeatWhisperPickerUnlockSwitch : public esphome::switch_::Switch {
     void write_state(bool state) override;
     HeatWhisperComponent *parent_{nullptr};
 };
+class HeatWhisperOtaUnlockSwitch : public esphome::switch_::Switch {
+  public:
+    void set_parent(HeatWhisperComponent *p) { parent_ = p; }
+  protected:
+    void write_state(bool state) override;
+    HeatWhisperComponent *parent_{nullptr};
+};
 // HeatWhisperSelection + HeatWhisperSelectionV1 live in safety.h (with per-slot ro_mask).
 // Runtime Modbus override: YAML stays default nibe; picker saves {mode,model}
 // to flash, reboot applies it. mode 0=nibe, 1=modbus. The 24-byte model field
@@ -103,6 +111,9 @@ static constexpr uint32_t kNibeStaleMs = 120000;
 static constexpr uint32_t kModbusStaleMs = 30000;
 static constexpr uint32_t kWriteConfirmTimeoutMs = 60000;
 static constexpr uint32_t kPickerUnlockTimeoutMs = 900000;
+static constexpr uint32_t kOtaUploadUnlockTimeoutMs = 300000;
+static constexpr uint32_t kOtaUploadStallTimeoutMs = 15000;
+static constexpr uint32_t kOtaRebootDelayMs = 500;
 static constexpr uint32_t kModelDetectRebootDelayMs = 2000;
 static_assert(kMaxSelectionSlots == HW_MAX_SELECTION, "selection slots match catalog cap");
 class HeatWhisperComponent : public esphome::Component, public esphome::uart::UARTDevice {
@@ -178,6 +189,13 @@ class HeatWhisperComponent : public esphome::Component, public esphome::uart::UA
   bool disable_control();
   bool picker_unlocked() const { return picker_unlocked_ && api_provisioned(); }
   void set_picker_unlocked(bool unlocked);
+  bool ota_upload_supported() const;
+  bool ota_upload_unlocked() const {
+    return ota_upload_supported() && ota_upload_unlocked_.load() && api_provisioned();
+  }
+  void set_ota_upload_unlocked(bool unlocked);
+  void request_ota_relock() { ota_relock_pending_.store(true); }
+  void schedule_ota_reboot() { ota_reboot_pending_.store(true); }
   void invalidate_control_grant() const;
   void revoke_control_grant();
   bool register_write_allowed(uint16_t addr) const;
@@ -231,6 +249,13 @@ class HeatWhisperComponent : public esphome::Component, public esphome::uart::UA
   bool picker_unlocked_{false};
   uint32_t picker_unlock_ms_{0};
   HeatWhisperPickerUnlockSwitch *picker_unlock_switch_{nullptr};
+  std::atomic<bool> ota_upload_unlocked_{false};
+  uint32_t ota_unlock_ms_{0};
+  HeatWhisperOtaUnlockSwitch *ota_unlock_switch_{nullptr};
+  std::atomic<bool> ota_relock_pending_{false};
+  std::atomic<bool> ota_reboot_pending_{false};
+  bool ota_reboot_armed_{false};
+  uint32_t ota_reboot_arm_ms_{0};
   bool pending_model_reboot_{false};
   uint32_t model_detected_ms_{0};
   mutable ControlGrant grant_{};

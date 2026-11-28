@@ -220,4 +220,5 @@ async def to_code(config):
         CORE.register_platform_component("switch", var)
         CORE.register_platform_component("select", var)
     CORE.register_platform_component("switch", var)  # Unlock Register Picker
+    CORE.register_platform_component("switch", var)  # Unlock Firmware Upload (universal ESP32/S3)
     CORE.register_platform_component("button", var)  # Reset Heat Pump Alarm (CONTROL)

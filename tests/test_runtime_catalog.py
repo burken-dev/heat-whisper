@@ -262,6 +262,7 @@ inline Application App;
 """,
     "esphome/components/web_server_base/web_server_base.h": """\
 #pragma once
+#include <cstddef>
 #include <map>
 #include <string>
 #include "esphome/core/component.h"
@@ -288,6 +289,8 @@ class AsyncWebHandler {
   virtual ~AsyncWebHandler() = default;
   virtual bool canHandle(AsyncWebServerRequest *request) const = 0;
   virtual void handleRequest(AsyncWebServerRequest *request) = 0;
+  virtual void handleBody(AsyncWebServerRequest *, uint8_t *, size_t, size_t, size_t) {}
+  virtual bool isRequestHandlerTrivial() const { return true; }
 };
 namespace web_server_base {
 class WebServerBase {

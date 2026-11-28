@@ -1,11 +1,39 @@
 # Universal ESP32/S3 manual public HTTPS pull update (triggered from encrypted
 # Home Assistant API only). Hardened YAML builds omit this package in favor of
 # encrypted native OTA; Pico W stays manual UF2 over USB.
+substitutions:
+  ota_channel: Stable
+  ota_stable_manifest_url: https://burken-dev.github.io/heat-whisper/manifest.json
+  ota_beta_manifest_url: https://burken-dev.github.io/heat-whisper/beta/manifest.json
+
 http_request:
 ota:
   - platform: http_request
 update:
   - platform: http_request
+    id: heatwhisper_firmware_update
     name: "Firmware Update"
     source: ${ota_manifest_url}
     update_interval: 24h
+
+select:
+  - platform: template
+    id: heatwhisper_update_channel
+    name: "Update Channel"
+    entity_category: config
+    optimistic: true
+    restore_value: true
+    initial_option: ${ota_channel}
+    options:
+      - Stable
+      - Beta
+    on_value:
+      - lambda: |-
+          const char *url = (x == "Beta")
+              ? "${ota_beta_manifest_url}"
+              : "${ota_stable_manifest_url}";
+          id(heatwhisper_firmware_update).set_source_url(url);
+          if (esphome::wifi::global_wifi_component != nullptr &&
+              esphome::wifi::global_wifi_component->is_connected()) {
+            id(heatwhisper_firmware_update).check();
+          }

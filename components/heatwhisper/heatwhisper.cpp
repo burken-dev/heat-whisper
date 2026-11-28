@@ -447,6 +447,15 @@ void HeatWhisperComponent::create_entities() {
                         (uint32_t) ENTITY_CATEGORY_CONFIG << ENTITY_FIELD_ENTITY_CATEGORY_SHIFT);
     picker_unlock_switch_->publish_state(picker_unlocked_);
   }
+  if (ota_upload_supported() && ota_unlock_switch_ == nullptr) {
+    ota_unlock_switch_ = new HeatWhisperOtaUnlockSwitch();
+    ota_unlock_switch_->set_parent(this);
+    const char *ota_unlock_title = "Unlock Firmware Upload";
+    App.register_switch(ota_unlock_switch_, ota_unlock_title,
+                        fnv1_hash_object_id(ota_unlock_title, strlen(ota_unlock_title)),
+                        (uint32_t) ENTITY_CATEGORY_CONFIG << ENTITY_FIELD_ENTITY_CATEGORY_SHIFT);
+    ota_unlock_switch_->publish_state(ota_upload_unlocked_.load());
+  }
   if (control_enabled() && !is_modbus()) {
     auto *reset = new HeatWhisperAlarmResetButton();
     reset->set_parent(this);
@@ -492,6 +501,27 @@ void HeatWhisperComponent::loop() {
   if (picker_unlocked_ && (!api_provisioned() || (loop_now - picker_unlock_ms_) >= kPickerUnlockTimeoutMs)) {
     set_picker_unlocked(false);
     ESP_LOGW("heatwhisper", "Register picker auto-locked");
+  }
+  if (ota_relock_pending_.exchange(false)) {
+    if (ota_upload_unlocked_.load()) {
+      set_ota_upload_unlocked(false);
+      ESP_LOGW("heatwhisper", "Firmware upload switch auto-locked after upload");
+    }
+  }
+  if (ota_upload_unlocked_.load() &&
+      (!api_provisioned() || (loop_now - ota_unlock_ms_) >= kOtaUploadUnlockTimeoutMs)) {
+    set_ota_upload_unlocked(false);
+    ESP_LOGW("heatwhisper", "Firmware upload auto-locked");
+  }
+  if (ota_reboot_pending_.exchange(false) && !ota_reboot_armed_) {
+    ota_reboot_armed_ = true;
+    ota_reboot_arm_ms_ = loop_now;
+    ESP_LOGW("heatwhisper", "Firmware uploaded; rebooting in %ums", (unsigned) kOtaRebootDelayMs);
+  }
+  if (ota_reboot_armed_ && (loop_now - ota_reboot_arm_ms_) >= kOtaRebootDelayMs) {
+    ota_reboot_armed_ = false;
+    App.safe_reboot();
+    return;
   }
   if (pending_model_reboot_ && (loop_now - model_detected_ms_) >= kModelDetectRebootDelayMs) {
     pending_model_reboot_ = false;
@@ -914,8 +944,35 @@ void HeatWhisperSwitch::write_state(bool state) {
 void HeatWhisperPickerUnlockSwitch::write_state(bool state) {
   if (parent_ != nullptr) parent_->set_picker_unlocked(state);
 }
+void HeatWhisperOtaUnlockSwitch::write_state(bool state) {
+  if (parent_ != nullptr) parent_->set_ota_upload_unlocked(state);
+}
 void HeatWhisperAlarmResetButton::press_action() {
   if (parent_ != nullptr) parent_->request_alarm_reset();
+}
+bool HeatWhisperComponent::ota_upload_supported() const {
+#ifdef HW_HAS_WEB_OTA
+  return security_profile_ == SecurityProfile::UNIVERSAL;
+#else
+  return false;
+#endif
+}
+void HeatWhisperComponent::set_ota_upload_unlocked(bool unlocked) {
+  if (!ota_upload_supported()) {
+    unlocked = false;
+  }
+  if (unlocked && !api_provisioned()) {
+    ESP_LOGW("heatwhisper", "Refusing firmware upload unlock while UNCLAIMED");
+    unlocked = false;
+  }
+  ota_upload_unlocked_.store(unlocked);
+  if (unlocked) {
+    ota_unlock_ms_ = millis();
+    ESP_LOGW("heatwhisper", "Firmware upload unlocked for 5 minutes via Home Assistant");
+  }
+  if (ota_unlock_switch_ != nullptr) {
+    ota_unlock_switch_->publish_state(unlocked);
+  }
 }
 void HeatWhisperNumber::control(float value) {
   if (parent_ == nullptr) return;
@@ -935,7 +992,7 @@ void HeatWhisperNumber::control(float value) {
 // ponytail: dependency-free page; fetch JSON, render checkboxes, POST addrs CSV back.
 static const char HW_PICKER_HTML[] = R"HTML(<!doctype html><html><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1"><title>HeatWhisper registers</title>
-<style>body{font-family:sans-serif;max-width:64em;margin:1em auto;padding:0 .6em}li{list-style:none;padding:.18em 0}.k{color:#666;font-size:.82em}.b{display:inline-block;padding:.05em .35em;border-radius:3px;font-size:.75em;font-weight:600;margin-left:.3em;vertical-align:middle}.b0{background:#eef4ee;color:#2b6a2b}.b1{background:#e6f0ff;color:#1456a0}.b2{background:#fff3cd;color:#856404}.b3{background:#fde2e2;color:#a01414}.bu{border:1px solid #a01414;color:#a01414;background:#fff}.ro{margin-left:.6em;font-size:.85em;color:#444;white-space:nowrap}.rw-warn{color:#a01414;font-size:.8em;margin-left:.4em}#secbanner{background:#eef4ff;border-left:4px solid #1456a0;padding:.55em .75em;margin:.6em 0;font-size:.9em}#secbanner.locked{background:#fff8e1;border-left-color:#d39e00}#ctlbox{border:1px solid #ddd;border-radius:4px;padding:.55em .75em;margin:.6em 0}#warn{display:none;background:#fff3cd;border-left:4px solid #d39e00;padding:.55em .75em;margin:.6em 0;font-size:.9em}#warn.hi{background:#fdeaea;border-left-color:#c62828}</style>
+<style>body{font-family:sans-serif;max-width:64em;margin:1em auto;padding:0 .6em}li{list-style:none;padding:.18em 0}.k{color:#666;font-size:.82em}.b{display:inline-block;padding:.05em .35em;border-radius:3px;font-size:.75em;font-weight:600;margin-left:.3em;vertical-align:middle}.b0{background:#eef4ee;color:#2b6a2b}.b1{background:#e6f0ff;color:#1456a0}.b2{background:#fff3cd;color:#856404}.b3{background:#fde2e2;color:#a01414}.bu{border:1px solid #a01414;color:#a01414;background:#fff}.ro{margin-left:.6em;font-size:.85em;color:#444;white-space:nowrap}.rw-warn{color:#a01414;font-size:.8em;margin-left:.4em}#secbanner{background:#eef4ff;border-left:4px solid #1456a0;padding:.55em .75em;margin:.6em 0;font-size:.9em}#secbanner.locked{background:#fff8e1;border-left-color:#d39e00}#ctlbox,#otabox{border:1px solid #ddd;border-radius:4px;padding:.55em .75em;margin:.6em 0}#warn{display:none;background:#fff3cd;border-left:4px solid #d39e00;padding:.55em .75em;margin:.6em 0;font-size:.9em}#warn.hi{background:#fdeaea;border-left-color:#c62828}</style>
 </head><body><h1>HeatWhisper register picker</h1><p id="note"></p>
 <div id="secbanner"></div>
 <div id="ctlbox"><strong>Heat Pump Control</strong> <span id="ctlstate" class="k"></span>
@@ -943,6 +1000,8 @@ static const char HW_PICKER_HTML[] = R"HTML(<!doctype html><html><head><meta cha
 <button id="ctlgo">Enable Heat Pump Control</button></p>
 <p id="ctldiswrap" style="display:none"><button id="ctloff">Disable Pump Control</button></p>
 <span id="ctlmsg"></span></div>
+<div id="otabox" style="display:none"><strong>Custom Firmware Upload (.ota.bin)</strong> <span id="otastate" class="k"></span>
+<p><input type="file" id="otafile" accept=".bin"> <button id="otago">Upload firmware</button> <span id="otamsg"></span></p></div>
 <p>Pump model: <select id="nm"></select> <button id="nmgo">Set model</button> <button id="nmauto">Autodetect</button> <span id="nmmsg"></span></p>
 <div id="mbanner" style="background:#fff8e1;padding:.5em"></div>
 <details id="mdet"><summary>Modbus-RTU setup (advanced)</summary>
@@ -964,7 +1023,9 @@ S=document.getElementById('save'),TF=document.getElementById('tf'),ADV=document.
 W=document.getElementById('warn'),SB=document.getElementById('secbanner'),
 CS=document.getElementById('ctlstate'),CEW=document.getElementById('ctlenwrap'),
 CDW=document.getElementById('ctldiswrap'),CC=document.getElementById('ctlchk'),
-CG=document.getElementById('ctlgo'),CO=document.getElementById('ctloff'),CM=document.getElementById('ctlmsg');
+CG=document.getElementById('ctlgo'),CO=document.getElementById('ctloff'),CM=document.getElementById('ctlmsg'),
+OB=document.getElementById('otabox'),OS=document.getElementById('otastate'),
+OF=document.getElementById('otafile'),OG=document.getElementById('otago'),OM=document.getElementById('otamsg');
 let regs=[],curMeta=null;
 const MM=document.getElementById('mm'),MG=document.getElementById('mgo'),
 MN=document.getElementById('mnibe'),GM=document.getElementById('mmsg'),
@@ -1036,6 +1097,37 @@ if(sm==='UNCLAIMED'){SB.textContent='UNCLAIMED — add HeatWhisper in Home Assis
 else if(!unlocked){SB.textContent=sm+' (locked) — turn ON "Unlock Register Picker" in Home Assistant to edit registers, change mode, or enable control (auto-locks after 15 min).';}
 else{SB.textContent=sm+' (unlocked for configuration) · Bus: '+(j.bus_healthy?'healthy':'stale')+' · Last write: '+(j.write_status||'none');}
 for(const b of [S,NMG,NMA,MG,MN,RST,CG,CO]){if(b)b.disabled=!unlocked;}
+if(j.ota_upload_supported){
+  OB.style.display='block';
+  const otaOpen=!!j.ota_upload_unlocked;
+  if(OG)OG.disabled=!otaOpen;
+  if(OF)OF.disabled=!otaOpen;
+  OS.textContent=otaOpen?'(UNLOCKED for 5 min — one-shot auto-locks after upload)':'(locked — turn ON "Unlock Firmware Upload" in Home Assistant for 5 min)';
+}
+if(OG){OG.onclick=()=>{
+  if(!OF||!OF.files||!OF.files.length){OM.textContent='Choose a firmware.ota.bin file first.';return;}
+  const f=OF.files[0];
+  if(/\.factory\.bin$/i.test(f.name)){OM.textContent='Use firmware.ota.bin (not firmware.factory.bin) for OTA upload.';return;}
+  if(!f.size){OM.textContent='File is empty.';return;}
+  if(!confirm('Upload "'+f.name+'" ('+f.size+' bytes) and reboot HeatWhisper?'))return;
+  OG.disabled=true;OF.disabled=true;OM.textContent='Uploading 0%...';
+  const x=new XMLHttpRequest();
+  x.open('POST','/heatwhisper/ota/upload');
+  x.setRequestHeader('Content-Type','application/octet-stream');
+  x.upload.onprogress=e=>{if(e.lengthComputable)OM.textContent='Uploading '+Math.round(e.loaded*100/e.total)+'%...';};
+  x.onload=()=>{
+    OM.textContent=x.status===200?'Upload complete — HeatWhisper is rebooting...':'Upload failed ('+x.status+'): '+x.responseText;
+    OF.value='';
+    fetch('?format=json').then(r=>r.json()).then(d=>{
+      const u=!!d.ota_upload_unlocked;
+      if(OG)OG.disabled=!u;
+      if(OF)OF.disabled=!u;
+      if(OS)OS.textContent=u?'(UNLOCKED for 5 min — one-shot auto-locks after upload)':'(locked — turn ON "Unlock Firmware Upload" in Home Assistant for 5 min)';
+    }).catch(()=>{});
+  };
+  x.onerror=()=>{OM.textContent='Upload failed (connection error). Refresh page.';};
+  x.send(f);
+};}
 if(j.security_mode==='control'||j.control_pending_reboot){
   CEW.style.display='none';CDW.style.display='block';
   CS.textContent=j.control_pending_reboot?'(saved — press Restart HeatWhisper in Home Assistant to activate)':'(ACTIVE)';
@@ -1102,7 +1194,8 @@ bool HeatWhisperPickerHandler::canHandle(AsyncWebServerRequest *request) const {
          (m == HTTP_POST && url == ESPHOME_F("/heatwhisper/registers/mode")) ||
          (m == HTTP_POST && url == ESPHOME_F("/heatwhisper/control/enable")) ||
          (m == HTTP_POST && url == ESPHOME_F("/heatwhisper/control/disable")) ||
-         (m == HTTP_POST && url == ESPHOME_F("/heatwhisper/reset_alarm"));
+         (m == HTTP_POST && url == ESPHOME_F("/heatwhisper/reset_alarm")) ||
+         (m == HTTP_POST && url == ESPHOME_F("/heatwhisper/ota/upload"));
 }
 void HeatWhisperPickerHandler::handleRequest(AsyncWebServerRequest *request) {
   if (request->method() == HTTP_POST) {
@@ -1112,6 +1205,14 @@ void HeatWhisperPickerHandler::handleRequest(AsyncWebServerRequest *request) {
 #else
     const auto &url = request->url();
 #endif
+    if (url == ESPHOME_F("/heatwhisper/ota/upload")) {
+#ifdef HW_HAS_WEB_OTA
+      this->handle_ota_upload_response_(request);
+#else
+      request->send(404, "text/plain", "web firmware upload is unsupported on this board");
+#endif
+      return;
+    }
     if (url == ESPHOME_F("/heatwhisper/control/enable")) {
       this->handle_control_enable_(request);
       return;
@@ -1284,7 +1385,11 @@ std::string HeatWhisperPickerHandler::list_json_() const {
   o += this->parent_->bus_healthy() ? '1' : '0';
   o += ",\"write_status\":\"";
   picker_esc_(o, this->parent_->write_status_text());
-  o += "\"}";
+  o += "\",\"ota_upload_supported\":";
+  o += this->parent_->ota_upload_supported() ? '1' : '0';
+  o += ",\"ota_upload_unlocked\":";
+  o += this->parent_->ota_upload_unlocked() ? '1' : '0';
+  o += '}';
   return o;
 }
 void HeatWhisperPickerHandler::handle_control_enable_(AsyncWebServerRequest *request) {
@@ -1438,6 +1543,201 @@ void HeatWhisperPickerHandler::handle_mode_save_(AsyncWebServerRequest *request)
   }
   this->parent_->revoke_control_grant();
   request->send(200, "text/plain", "saved,reboot");
+}
+void HeatWhisperPickerHandler::handleBody(AsyncWebServerRequest *request, uint8_t *data, size_t len, size_t index,
+                                          size_t total) {
+#ifdef HW_HAS_WEB_OTA
+#ifdef USE_ESP32
+  char url_buf[AsyncWebServerRequest::URL_BUF_SIZE];
+  StringRef url = request->url_to(url_buf);
+#else
+  const auto &url = request->url();
+#endif
+  if (request->method() != HTTP_POST || url != ESPHOME_F("/heatwhisper/ota/upload")) return;
+  std::lock_guard<std::mutex> lock(this->ota_mu_);
+  if (index == 0) {
+    if (this->ota_request_ != nullptr && this->ota_request_ != request) {
+      return;
+    }
+    this->ota_request_ = request;
+    this->ota_written_ = 0;
+    this->ota_total_ = total;
+    this->ota_last_chunk_ms_ = millis();
+    this->ota_status_code_ = 0;
+    this->ota_done_ = false;
+    this->ota_error_.clear();
+    if (!this->parent_->ota_upload_supported()) {
+      this->ota_status_code_ = 404;
+      this->ota_error_ = "web firmware upload is disabled in this profile";
+      return;
+    }
+    if (!this->parent_->api_provisioned()) {
+      this->ota_status_code_ = 403;
+      this->ota_error_ = "unclaimed device: add HeatWhisper in Home Assistant first";
+      return;
+    }
+    if (!this->parent_->ota_upload_unlocked()) {
+      this->ota_status_code_ = 403;
+      this->ota_error_ = "firmware upload locked: turn ON Unlock Firmware Upload in Home Assistant";
+      return;
+    }
+    if (total == 0) {
+      this->ota_status_code_ = 400;
+      this->ota_error_ = "empty firmware image";
+      return;
+    }
+    this->ota_backend_ = ota::make_ota_backend();
+    auto res = this->ota_backend_ ? this->ota_backend_->begin(total) : ota::OTA_RESPONSE_ERROR_MAGIC;
+    if (res != ota::OTA_RESPONSE_OK) {
+      if (this->ota_backend_) {
+        this->ota_backend_->abort();
+        this->ota_backend_.reset();
+      }
+      char err_buf[48];
+      snprintf(err_buf, sizeof(err_buf), "OTA begin failed (0x%02X)", (unsigned) res);
+      this->ota_status_code_ = 400;
+      this->ota_error_ = err_buf;
+      this->parent_->request_ota_relock();
+      return;
+    }
+  }
+  if (request != this->ota_request_) return;
+  if (this->ota_status_code_ != 0 && !this->ota_error_.empty()) return;
+  if (!this->parent_->ota_upload_unlocked()) {
+    if (this->ota_backend_) {
+      this->ota_backend_->abort();
+      this->ota_backend_.reset();
+    }
+    this->ota_status_code_ = 403;
+    this->ota_error_ = "firmware upload aborted: upload switch locked";
+    return;
+  }
+  if (!this->ota_backend_) {
+    this->ota_status_code_ = 400;
+    this->ota_error_ = "missing OTA session (start at offset 0)";
+    return;
+  }
+  if (index != this->ota_written_ || len == 0 || data == nullptr || index + len > this->ota_total_) {
+    this->ota_backend_->abort();
+    this->ota_backend_.reset();
+    this->ota_status_code_ = 400;
+    this->ota_error_ = "invalid firmware stream offset/size";
+    this->parent_->request_ota_relock();
+    return;
+  }
+  auto wres = this->ota_backend_->write(data, len);
+  if (wres != ota::OTA_RESPONSE_OK) {
+    this->ota_backend_->abort();
+    this->ota_backend_.reset();
+    char err_buf[48];
+    snprintf(err_buf, sizeof(err_buf), "OTA write failed (0x%02X)", (unsigned) wres);
+    this->ota_status_code_ = 400;
+    this->ota_error_ = err_buf;
+    this->parent_->request_ota_relock();
+    return;
+  }
+  this->ota_written_ += len;
+  this->ota_last_chunk_ms_ = millis();
+  if (this->ota_written_ == this->ota_total_) {
+    auto eres = this->ota_backend_->end();
+    this->ota_backend_.reset();
+    if (eres != ota::OTA_RESPONSE_OK) {
+      char err_buf[48];
+      snprintf(err_buf, sizeof(err_buf), "OTA end failed (0x%02X)", (unsigned) eres);
+      this->ota_status_code_ = 400;
+      this->ota_error_ = err_buf;
+      this->parent_->request_ota_relock();
+      return;
+    }
+    this->ota_status_code_ = 200;
+    this->ota_done_ = true;
+    this->parent_->request_ota_relock();
+    this->parent_->schedule_ota_reboot();
+  }
+#else
+  (void) request; (void) data; (void) len; (void) index; (void) total;
+#endif
+}
+#ifdef HW_HAS_WEB_OTA
+void HeatWhisperPickerHandler::handle_ota_upload_response_(AsyncWebServerRequest *request) {
+  std::lock_guard<std::mutex> lock(this->ota_mu_);
+  if (this->ota_request_ != nullptr && this->ota_request_ != request) {
+    request->send(409, "text/plain", "firmware upload already in progress");
+    return;
+  }
+  if (!this->parent_->ota_upload_supported()) {
+    if (this->ota_request_ == request) {
+      this->ota_request_ = nullptr;
+      this->ota_status_code_ = 0;
+      this->ota_error_.clear();
+    }
+    request->send(404, "text/plain", "web firmware upload is disabled in this profile");
+    return;
+  }
+  if (this->ota_request_ == nullptr) {
+    if (!this->parent_->api_provisioned()) {
+      request->send(403, "text/plain", "unclaimed device: add HeatWhisper in Home Assistant first");
+      return;
+    }
+    if (!this->parent_->ota_upload_unlocked()) {
+      request->send(403, "text/plain", "firmware upload locked: turn ON Unlock Firmware Upload in Home Assistant");
+      return;
+    }
+    request->send(400, "text/plain", "empty firmware image");
+    return;
+  }
+  int code = this->ota_status_code_;
+  std::string msg = this->ota_error_;
+  bool done = this->ota_done_;
+  if (this->ota_backend_) {
+    this->ota_backend_->abort();
+    this->ota_backend_.reset();
+    if (code == 0) {
+      code = 400;
+      msg = "incomplete firmware upload";
+    }
+    this->parent_->request_ota_relock();
+  }
+  this->ota_request_ = nullptr;
+  this->ota_written_ = 0;
+  this->ota_total_ = 0;
+  this->ota_status_code_ = 0;
+  this->ota_done_ = false;
+  this->ota_error_.clear();
+  if (done && code == 200) {
+    request->send(200, "text/plain", "firmware upload complete; rebooting");
+    return;
+  }
+  request->send(code != 0 ? code : 400, "text/plain",
+                msg.empty() ? "firmware upload failed" : msg.c_str());
+}
+#endif
+void HeatWhisperPickerHandler::loop() {
+#ifdef HW_HAS_WEB_OTA
+  std::lock_guard<std::mutex> lock(this->ota_mu_);
+  if (!this->ota_backend_) return;
+  uint32_t now = millis();
+  if (!this->parent_->ota_upload_unlocked()) {
+    ESP_LOGW("heatwhisper", "Aborting firmware upload: unlock switch turned OFF");
+    this->ota_backend_->abort();
+    this->ota_backend_.reset();
+    this->ota_status_code_ = 403;
+    this->ota_error_ = "firmware upload aborted: upload switch locked";
+    return;
+  }
+  if ((now - this->ota_last_chunk_ms_) >= kOtaUploadStallTimeoutMs) {
+    ESP_LOGW("heatwhisper", "Aborting stalled firmware upload after %ums", (unsigned) kOtaUploadStallTimeoutMs);
+    this->ota_backend_->abort();
+    this->ota_backend_.reset();
+    this->ota_request_ = nullptr;
+    this->ota_written_ = 0;
+    this->ota_total_ = 0;
+    this->ota_status_code_ = 0;
+    this->ota_done_ = false;
+    this->ota_error_.clear();
+    this->parent_->request_ota_relock();
+  }
+#endif
 }
 #endif  // USE_NETWORK && !USE_ZEPHYR
 }  // namespace heatwhisper
