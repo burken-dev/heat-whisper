@@ -41,6 +41,7 @@ Register metadata must be resolved by **active protocol/model + address**, never
 - `factor`, `size`, read/write tier, min/max, Modbus function code, word order, title, unit, device class, state class, and entity hint must all come from the active model.
 - A register that is read-only in the active model must never become a writable entity, even if another model uses the same address as R/W.
 - Unknown models use a conservative read-only fallback containing only factory-default sensor addresses; writes and picker mutation are disabled.
+- The default generated firmware catalog contains only the 15 documented NIBE F/VVM models. Other JSON maps remain reference-only so the firmware fits target app partitions.
 - Entity creation waits for a pinned model or a bounded announcement-detection window (`60s`), then falls back to read-only sensors. A model change after entity creation fails closed and requires reboot before writable entities can be rebuilt.
 - Code generation must fail if duplicate addresses within one model disagree on metadata.
 

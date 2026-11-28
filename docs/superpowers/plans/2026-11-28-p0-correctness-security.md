@@ -17,6 +17,7 @@
 - Preserve the 50-register cap, 4-slot write queue, browser flasher, USB Improv, and read-only zero-config HA discovery.
 - Remove AP/captive-portal support in P0; Wi-Fi setup and recovery use USB Improv.
 - Unknown models and stale bus data always fail closed.
+- Default generated firmware catalogs include only the 15 documented NIBE F/VVM models; other JSON maps remain reference-only to fit target app partitions.
 - Factory firmware must not expose any network firmware upload or pump writes.
 - Adopted firmware uses one unique API encryption key for both native API and encrypted native OTA, plus digest web authentication.
 - Public HTTP OTA is factory-only on ESP32/S3 and remains manual; adopted devices update through personalized encrypted native OTA.
