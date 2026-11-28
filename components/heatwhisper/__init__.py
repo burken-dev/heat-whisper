@@ -30,17 +30,25 @@ def resolve_fw_version():
     # ponytail: tag-safe by construction; allow-list so the -D quote can't break.
     safe = "".join(c for c in out if (c.isascii() and c.isalnum()) or c in "._-+")
     return safe or "dev"
-CONFIG_SCHEMA = cv.Schema({
-    cv.GenerateID(): cv.declare_id(HeatWhisper),
-    cv.Optional("protocol", default="nibe"): cv.one_of("nibe", "modbus_rtu"),
-    cv.Optional("security_profile", default="factory"): cv.one_of("factory", "adopted"),
-    cv.Optional("model", default=""): cv.string,
-    cv.Optional("modbus_address", default=1): cv.int_range(min=1, max=247),
-    cv.Optional(CONF_EXTRA_POLL, default=[]): cv.ensure_list(cv.int_),
-    cv.Optional("flow_control_pin"): pins.gpio_output_pin_schema,
-    cv.GenerateID(CONF_PICKER_ID): cv.declare_id(HeatWhisperPickerHandler),
-    cv.GenerateID(CONF_WEB_SERVER_BASE_ID): cv.use_id(web_server_base.WebServerBase),
-}).extend(uart.UART_DEVICE_SCHEMA)  # provides uart_id (register_uart_device needs it)
+def _consume_picker_sockets(config):
+    web_server_base.add_httpd_clients(3, "heatwhisper")
+    return config
+
+
+CONFIG_SCHEMA = cv.All(
+    cv.Schema({
+        cv.GenerateID(): cv.declare_id(HeatWhisper),
+        cv.Optional("protocol", default="nibe"): cv.one_of("nibe", "modbus_rtu"),
+        cv.Optional("security_profile", default="universal"): cv.one_of("universal", "hardened"),
+        cv.Optional("model", default=""): cv.string,
+        cv.Optional("modbus_address", default=1): cv.int_range(min=1, max=247),
+        cv.Optional(CONF_EXTRA_POLL, default=[]): cv.ensure_list(cv.int_),
+        cv.Optional("flow_control_pin"): pins.gpio_output_pin_schema,
+        cv.GenerateID(CONF_PICKER_ID): cv.declare_id(HeatWhisperPickerHandler),
+        cv.GenerateID(CONF_WEB_SERVER_BASE_ID): cv.use_id(web_server_base.WebServerBase),
+    }).extend(uart.UART_DEVICE_SCHEMA),  # provides uart_id (register_uart_device needs it)
+    _consume_picker_sockets,
+)
 
 
 def _has_real_secret(val):
@@ -66,52 +74,54 @@ def _final_validate_security(config):
         raise cv.Invalid("wifi.ap is not permitted in P0 security profiles")
     if "web_server" in ota_platforms:
         raise cv.Invalid("ota platform 'web_server' is not permitted")
-    if isinstance(web_conf, dict) and web_conf.get("ota") is not False:
-        raise cv.Invalid("web_server.ota must be explicitly set to false")
+    if not isinstance(api_conf, dict) or "encryption" not in api_conf:
+        raise cv.Invalid("api.encryption is required in all security profiles")
 
-    if profile == "factory":
+    if isinstance(web_conf, dict):
+        if web_conf.get("ota") is not False:
+            raise cv.Invalid("web_server.ota must be explicitly set to false")
+        auth = web_conf.get("auth")
+        if not isinstance(auth, dict) or auth.get("type") != "digest":
+            raise cv.Invalid("web_server requires auth.type: digest")
+        if not _has_real_secret(auth.get("username")) or not _has_real_secret(auth.get("password")):
+            raise cv.Invalid("web_server.auth requires non-placeholder credentials")
+
+    api_enc = api_conf.get("encryption")
+    api_key = api_enc.get("key") if isinstance(api_enc, dict) else None
+
+    if profile == "universal":
+        if isinstance(web_conf, dict):
+            raise cv.Invalid("universal security_profile forbids generic web_server")
         if "esphome" in ota_platforms:
-            raise cv.Invalid("factory security_profile forbids ota platform 'esphome'")
-        if full.get("button"):
-            raise cv.Invalid("factory security_profile forbids button entities")
-        if CORE.is_rp2:
-            if ota_platforms or update_list or "http_request" in full:
-                raise cv.Invalid("factory Pico W forbids network OTA and http_request updates")
+            raise cv.Invalid("universal security_profile forbids ota platform 'esphome'")
+        if not _has_real_secret(api_key) and "provisioning" not in full:
+            raise cv.Invalid("universal runtime api.encryption requires provisioning window")
+        if CORE.is_rp2 and (ota_platforms or update_list or "http_request" in full):
+            raise cv.Invalid("universal Pico W forbids network OTA and http_request updates")
         return config
 
-    # profile == "adopted"
-    api_key = (api_conf.get("encryption") or {}).get("key") if isinstance(api_conf, dict) else None
+    # profile == "hardened"
     if not _has_real_secret(api_key):
-        raise cv.Invalid("adopted security_profile requires a non-placeholder api.encryption.key")
-
-    if not isinstance(web_conf, dict):
-        raise cv.Invalid("adopted security_profile requires web_server with digest auth")
-    auth = web_conf.get("auth")
-    if not isinstance(auth, dict) or auth.get("type") != "digest":
-        raise cv.Invalid("adopted security_profile requires web_server.auth.type: digest")
-    if not _has_real_secret(auth.get("username")) or not _has_real_secret(auth.get("password")):
-        raise cv.Invalid("adopted security_profile requires non-placeholder web_server.auth credentials")
-
+        raise cv.Invalid("hardened security_profile requires a non-placeholder api.encryption.key")
     if (
         "http_request" in full
         or "http_request" in ota_platforms
         or any(item.get("platform") == "http_request" for item in update_list)
     ):
-        raise cv.Invalid("adopted security_profile forbids public http_request updates")
+        raise cv.Invalid("hardened security_profile forbids public http_request updates")
 
     if CORE.is_esp32:
         esphome_otas = [item for item in ota_items if item.get("platform") == "esphome"]
         if not esphome_otas:
-            raise cv.Invalid("adopted ESP32/S3 requires ota platform 'esphome' with encryption")
+            raise cv.Invalid("hardened ESP32/S3 requires ota platform 'esphome' with encryption")
         for item in esphome_otas:
             if "password" in item:
-                raise cv.Invalid("adopted ota.esphome must use encryption, not password")
+                raise cv.Invalid("hardened ota.esphome must use encryption, not password")
             ota_key = (item.get("encryption") or {}).get("key")
             if ota_key != api_key:
-                raise cv.Invalid("adopted ota.esphome encryption.key must match api.encryption.key")
-    elif CORE.is_rp2:
-        if ota_platforms:
-            raise cv.Invalid("adopted Pico W forbids network OTA; use manual UF2")
+                raise cv.Invalid("hardened ota.esphome encryption.key must match api.encryption.key")
+    elif CORE.is_rp2 and ota_platforms:
+        raise cv.Invalid("hardened Pico W forbids network OTA; use manual UF2")
 
     return config
 
@@ -191,4 +201,5 @@ async def to_code(config):
         CORE.register_platform_component("number", var)
         CORE.register_platform_component("switch", var)
         CORE.register_platform_component("select", var)
-    CORE.register_platform_component("button", var)
+    CORE.register_platform_component("switch", var)  # Unlock Register Picker
+    CORE.register_platform_component("button", var)  # Reset Heat Pump Alarm (CONTROL)

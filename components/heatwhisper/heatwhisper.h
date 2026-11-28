@@ -79,6 +79,13 @@ class HeatWhisperAlarmResetButton : public esphome::button::Button {
     void press_action() override;
     HeatWhisperComponent *parent_{nullptr};
 };
+class HeatWhisperPickerUnlockSwitch : public esphome::switch_::Switch {
+  public:
+    void set_parent(HeatWhisperComponent *p) { parent_ = p; }
+  protected:
+    void write_state(bool state) override;
+    HeatWhisperComponent *parent_{nullptr};
+};
 // HeatWhisperSelection + HeatWhisperSelectionV1 live in safety.h (with per-slot ro_mask).
 // Runtime Modbus override: YAML stays default nibe; picker saves {mode,model}
 // to flash, reboot applies it. mode 0=nibe, 1=modbus. The 24-byte model field
@@ -95,9 +102,13 @@ static constexpr uint8_t kModbus40Addr = 0x20;
 static constexpr uint32_t kNibeStaleMs = 120000;
 static constexpr uint32_t kModbusStaleMs = 30000;
 static constexpr uint32_t kWriteConfirmTimeoutMs = 60000;
+static constexpr uint32_t kPickerUnlockTimeoutMs = 900000;
+static constexpr uint32_t kModelDetectRebootDelayMs = 2000;
 static_assert(kMaxSelectionSlots == HW_MAX_SELECTION, "selection slots match catalog cap");
 class HeatWhisperComponent : public esphome::Component, public esphome::uart::UARTDevice {
   public:
+  // Run after APIServer::setup() (AFTER_WIFI) so runtime Noise PSK is loaded first.
+  float get_setup_priority() const override { return esphome::setup_priority::AFTER_WIFI - 10.0f; }
   void set_protocol_is_modbus(bool m) { modbus_ = m; }
   void set_modbus_address(uint8_t a) { modbus_addr_ = a; }
   void set_model(const std::string &m) { model_ = m; }
@@ -154,9 +165,16 @@ class HeatWhisperComponent : public esphome::Component, public esphome::uart::UA
   bool model_reboot_required() const { return model_reboot_required_; }
   void set_security_profile(SecurityProfile profile) { security_profile_ = profile; }
   SecurityProfile security_profile() const { return security_profile_; }
+  bool api_provisioned() const;
+  void set_api_provisioned_for_test(bool provisioned) { api_provisioned_override_ = provisioned ? 1 : 0; }
   SecurityMode security_mode() const;
+  const char *security_mode_text() const;
   bool control_enabled() const { return security_mode() == SecurityMode::CONTROL; }
+  bool control_pending_reboot() const { return grant_present_ && grant_.pending_reboot != 0; }
   bool enable_control(const std::string &model, uint8_t protocol, const std::string &firmware_confirmation);
+  bool disable_control();
+  bool picker_unlocked() const { return picker_unlocked_ && api_provisioned(); }
+  void set_picker_unlocked(bool unlocked);
   void invalidate_control_grant() const;
   void revoke_control_grant();
   bool register_write_allowed(uint16_t addr) const;
@@ -204,7 +222,13 @@ class HeatWhisperComponent : public esphome::Component, public esphome::uart::UA
   bool model_reboot_required_{false};  // announcement changed after creation; fail closed
   BusHealth bus_health_;
   bool bus_fresh_{false};  // cleared after the fresh-to-stale state is published
-  SecurityProfile security_profile_{SecurityProfile::FACTORY};
+  SecurityProfile security_profile_{SecurityProfile::UNIVERSAL};
+  int8_t api_provisioned_override_{-1};
+  bool picker_unlocked_{false};
+  uint32_t picker_unlock_ms_{0};
+  HeatWhisperPickerUnlockSwitch *picker_unlock_switch_{nullptr};
+  bool pending_model_reboot_{false};
+  uint32_t model_detected_ms_{0};
   mutable ControlGrant grant_{};
   mutable bool grant_present_{false};  // const security_mode() clears invalid grants lazily
   bool fallback_entities_{false};  // announcements update metadata until the model-specific reboot

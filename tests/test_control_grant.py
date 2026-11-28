@@ -121,6 +121,14 @@ static void reset_all() {
   stub_pref_store().clear();
   stub_millis = 0;
   App.sensors.clear(); App.numbers.clear(); App.switches.clear(); App.selects.clear(); App.buttons.clear();
+  App.reboot_count = 0;
+}
+
+static size_t non_system_switches() {
+  size_t n = 0;
+  for (const auto &s : App.switches)
+    if (s != "Unlock Register Picker") n++;
+  return n;
 }
 
 static ControlGrant valid_grant(const char *model = "F750", uint8_t protocol = 0,
@@ -181,33 +189,33 @@ static void hear_data(TestHW &hw) {
 }
 
 int main() {
-  // 1. Pure mode/write policy: factory ignores grants; only CONTROL can write.
+  // 1. Pure mode/write policy: unclaimed ignores grants; only CONTROL can write.
   {
     ControlGrant g = valid_grant();
     static_assert(sizeof(ControlGrant{}) == 32, "grant NVS layout");
-    assert(effective_mode(SecurityProfile::FACTORY, &g, true, true) == SecurityMode::FACTORY);
-    assert(effective_mode(SecurityProfile::FACTORY, nullptr, false, false) == SecurityMode::FACTORY);
-    assert(effective_mode(SecurityProfile::ADOPTED, nullptr, true, true) == SecurityMode::ADOPTED);
-    assert(effective_mode(SecurityProfile::ADOPTED, &g, true, true) == SecurityMode::CONTROL);
-    assert(effective_mode(SecurityProfile::ADOPTED, &g, false, true) == SecurityMode::ADOPTED);
-    assert(effective_mode(SecurityProfile::ADOPTED, &g, true, false) == SecurityMode::ADOPTED);
+    assert(effective_mode(false, &g, true, true) == SecurityMode::UNCLAIMED);
+    assert(effective_mode(false, nullptr, false, false) == SecurityMode::UNCLAIMED);
+    assert(effective_mode(true, nullptr, true, true) == SecurityMode::CLAIMED);
+    assert(effective_mode(true, &g, true, true) == SecurityMode::CONTROL);
+    assert(effective_mode(true, &g, false, true) == SecurityMode::CLAIMED);
+    assert(effective_mode(true, &g, true, false) == SecurityMode::CLAIMED);
 
     ControlGrant corrupt = g;
     corrupt.version++;
-    assert(effective_mode(SecurityProfile::ADOPTED, &corrupt, true, true) == SecurityMode::ADOPTED);
+    assert(effective_mode(true, &corrupt, true, true) == SecurityMode::CLAIMED);
     corrupt = g; corrupt.protocol = 2;
-    assert(effective_mode(SecurityProfile::ADOPTED, &corrupt, true, true) == SecurityMode::ADOPTED);
+    assert(effective_mode(true, &corrupt, true, true) == SecurityMode::CLAIMED);
     corrupt = g; corrupt.pending_reboot = 2;
-    assert(effective_mode(SecurityProfile::ADOPTED, &corrupt, true, true) == SecurityMode::ADOPTED);
+    assert(effective_mode(true, &corrupt, true, true) == SecurityMode::CLAIMED);
     corrupt = g; corrupt.confirmed_model[0] = '\0';
-    assert(effective_mode(SecurityProfile::ADOPTED, &corrupt, true, true) == SecurityMode::ADOPTED);
+    assert(effective_mode(true, &corrupt, true, true) == SecurityMode::CLAIMED);
     corrupt = g; std::memset(corrupt.confirmed_model, 'X', sizeof(corrupt.confirmed_model));
-    assert(effective_mode(SecurityProfile::ADOPTED, &corrupt, true, true) == SecurityMode::ADOPTED);
+    assert(effective_mode(true, &corrupt, true, true) == SecurityMode::CLAIMED);
     corrupt = valid_grant("F750", 0, 1);
-    assert(effective_mode(SecurityProfile::ADOPTED, &corrupt, true, true) == SecurityMode::ADOPTED);
+    assert(effective_mode(true, &corrupt, true, true) == SecurityMode::CLAIMED);
 
-    assert(!can_write(SecurityMode::FACTORY, true, true, 1));
-    assert(!can_write(SecurityMode::ADOPTED, true, true, 1));
+    assert(!can_write(SecurityMode::UNCLAIMED, true, true, 1));
+    assert(!can_write(SecurityMode::CLAIMED, true, true, 1));
     assert(!can_write(SecurityMode::CONTROL, false, true, 1));
     assert(!can_write(SecurityMode::CONTROL, true, false, 1));
     assert(!can_write(SecurityMode::CONTROL, true, true, 0));
@@ -215,30 +223,34 @@ int main() {
     assert(can_write(SecurityMode::CONTROL, true, true, 3));
   }
 
-  // 2. Default/factory boot is read-only and persistently clears any grant.
+  // 2. Unclaimed boot is read-only, clears any stale grant, and rejects picker unlock.
   {
     reset_all();
     store_grant(valid_grant());
     TestHW hw;
     hw.set_model("F750");
     hw.setup();
-    assert(hw.security_profile() == SecurityProfile::FACTORY);
-    assert(hw.security_mode() == SecurityMode::FACTORY);
+    assert(hw.security_profile() == SecurityProfile::UNIVERSAL);
+    assert(hw.security_mode() == SecurityMode::UNCLAIMED);
+    assert(std::strcmp(hw.security_mode_text(), "unclaimed") == 0);
     assert(!hw.control_enabled());
     assert(!stored_grant_valid());
     assert(!hw.register_write_allowed(47011));
+    hw.set_picker_unlocked(true);
+    assert(!hw.picker_unlocked());
     hw.queue_write(47011, 5);
     assert(hw.writes_.empty());
   }
 
-  // 3. Adopted with missing or corrupt grant stays ADOPTED and clears corruption.
+  // 3. Claimed with missing or corrupt grant stays CLAIMED and clears corruption.
   {
     reset_all();
     TestHW missing;
-    missing.set_security_profile(SecurityProfile::ADOPTED);
+    missing.set_api_provisioned_for_test(true);
     missing.set_model("F750");
     missing.setup();
-    assert(missing.security_mode() == SecurityMode::ADOPTED);
+    assert(missing.security_mode() == SecurityMode::CLAIMED);
+    assert(std::strcmp(missing.security_mode_text(), "claimed") == 0);
     assert(!missing.control_enabled());
     missing.queue_write(47011, 5);
     assert(missing.writes_.empty());
@@ -247,32 +259,33 @@ int main() {
     corrupt.version = 99;
     store_grant(corrupt);
     TestHW broken;
-    broken.set_security_profile(SecurityProfile::ADOPTED);
+    broken.set_api_provisioned_for_test(true);
     broken.set_model("F750");
     broken.setup();
-    assert(broken.security_mode() == SecurityMode::ADOPTED);
+    assert(broken.security_mode() == SecurityMode::CLAIMED);
     assert(!stored_grant_valid());
     broken.queue_write(47011, 5);
     assert(broken.writes_.empty());
   }
 
-  // 4. A matching adopted grant enables CONTROL; model/protocol mismatch clears it.
+  // 4. A matching claimed grant enables CONTROL; model/protocol mismatch clears it.
   {
     reset_all();
     store_grant(valid_grant());
     TestHW matching;
-    matching.set_security_profile(SecurityProfile::ADOPTED);
+    matching.set_api_provisioned_for_test(true);
     matching.set_model("F750");
     matching.setup();
     assert(matching.security_mode() == SecurityMode::CONTROL);
+    assert(std::strcmp(matching.security_mode_text(), "control") == 0);
     assert(matching.control_enabled());
 
     reset_all();
     store_grant(valid_grant());
     TestHW autodetect;
-    autodetect.set_security_profile(SecurityProfile::ADOPTED);
+    autodetect.set_api_provisioned_for_test(true);
     autodetect.setup();
-    assert(autodetect.security_mode() == SecurityMode::ADOPTED);  // unknown fails closed
+    assert(autodetect.security_mode() == SecurityMode::CLAIMED);  // unknown fails closed
     assert(stored_grant_valid());  // but OTA/autodetect may still confirm this model
     hear_model(autodetect, "F750");
     assert(autodetect.security_mode() == SecurityMode::CONTROL);
@@ -280,65 +293,67 @@ int main() {
     reset_all();
     store_grant(valid_grant());
     TestHW changed_before_reboot;
-    changed_before_reboot.set_security_profile(SecurityProfile::ADOPTED);
+    changed_before_reboot.set_api_provisioned_for_test(true);
     changed_before_reboot.setup();
     assert(stored_grant_valid());
     hear_model(changed_before_reboot, "F1345");
     assert(changed_before_reboot.active_model()->meta == HW_MODEL_F1345);
     assert(!stored_grant_valid());
-    assert(changed_before_reboot.security_mode() == SecurityMode::ADOPTED);
+    assert(changed_before_reboot.security_mode() == SecurityMode::CLAIMED);
     assert(!changed_before_reboot.model_reboot_required());
 
     reset_all();
     store_grant(valid_grant());
     TestHW wrong_model;
-    wrong_model.set_security_profile(SecurityProfile::ADOPTED);
+    wrong_model.set_api_provisioned_for_test(true);
     wrong_model.set_model("F1345");
     wrong_model.setup();
     assert(!stored_grant_valid());  // known boot-time mismatch is cleared immediately
-    assert(wrong_model.security_mode() == SecurityMode::ADOPTED);
+    assert(wrong_model.security_mode() == SecurityMode::CLAIMED);
     assert(!stored_grant_valid());
     assert(wrong_model.activate_model_("F750"));
-    assert(wrong_model.security_mode() == SecurityMode::ADOPTED);  // grant was cleared, not repaired
+    assert(wrong_model.security_mode() == SecurityMode::CLAIMED);  // grant was cleared, not repaired
 
     reset_all();
     store_grant(valid_grant("F750", 1));
     TestHW wrong_protocol;
-    wrong_protocol.set_security_profile(SecurityProfile::ADOPTED);
+    wrong_protocol.set_api_provisioned_for_test(true);
     wrong_protocol.set_model("F750");
     wrong_protocol.setup();
     assert(!stored_grant_valid());  // known boot-time protocol mismatch is cleared immediately
-    assert(wrong_protocol.security_mode() == SecurityMode::ADOPTED);
+    assert(wrong_protocol.security_mode() == SecurityMode::CLAIMED);
     assert(!stored_grant_valid());
   }
 
-  // 4b. Alarm reset is explicit, CONTROL+native NIBE only, and stale-bus aware.
+  // 4b. Alarm reset is explicit, CONTROL+native NIBE only, and stale-bus aware;
+  //     HA button works with picker locked, HTTP endpoint requires picker unlocked.
   {
     reset_all();
-    TestHW factory;
-    factory.set_model("F750");
-    factory.setup();
-    assert(!factory.request_alarm_reset());
-    assert(factory.writes_.empty());
+    TestHW unclaimed;
+    unclaimed.set_model("F750");
+    unclaimed.setup();
+    assert(!unclaimed.request_alarm_reset());
+    assert(unclaimed.writes_.empty());
     assert(App.buttons.empty());
-    TestPicker factory_picker(&factory);
-    assert(factory_picker.post("/heatwhisper/reset_alarm", {}) == 403);
+    TestPicker unclaimed_picker(&unclaimed);
+    assert(unclaimed_picker.post("/heatwhisper/reset_alarm", {}) == 403);
 
     reset_all();
-    TestHW adopted;
-    adopted.set_security_profile(SecurityProfile::ADOPTED);
-    adopted.set_model("F750");
-    adopted.setup();
-    assert(!adopted.request_alarm_reset());
-    assert(adopted.writes_.empty());
+    TestHW claimed;
+    claimed.set_api_provisioned_for_test(true);
+    claimed.set_picker_unlocked(true);
+    claimed.set_model("F750");
+    claimed.setup();
+    assert(!claimed.request_alarm_reset());
+    assert(claimed.writes_.empty());
     assert(App.buttons.empty());
-    TestPicker adopted_picker(&adopted);
-    assert(adopted_picker.post("/heatwhisper/reset_alarm", {}) == 403);
+    TestPicker claimed_picker(&claimed);
+    assert(claimed_picker.post("/heatwhisper/reset_alarm", {}) == 403);
 
     reset_all();
     store_grant(valid_grant());
     TestHW control;
-    control.set_security_profile(SecurityProfile::ADOPTED);
+    control.set_api_provisioned_for_test(true);
     control.set_model("F750");
     control.setup();
     assert(control.security_mode() == SecurityMode::CONTROL);
@@ -350,12 +365,15 @@ int main() {
     assert(control.writes_.front().addr == 45171 && control.writes_.front().raw == 1);
     control.writes_.pop_sent();
 
-    App.buttons.front()->press();
+    assert(!control.picker_unlocked());
+    App.buttons.front()->press();  // HA button works even when picker is locked
     assert(control.writes_.size() == 1);
     assert(control.writes_.front().addr == 45171 && control.writes_.front().raw == 1);
     control.writes_.pop_sent();
 
     TestPicker picker(&control);
+    assert(picker.post("/heatwhisper/reset_alarm", {}) == 403);  // HTTP endpoint requires unlock
+    control.set_picker_unlocked(true);
     assert(picker.post("/heatwhisper/reset_alarm", {}) == 200);
     assert(picker.last_body_ == "alarm reset queued");
     assert(picker.post("/heatwhisper/reset_alarm", {}) == 200);
@@ -369,7 +387,8 @@ int main() {
     reset_all();
     store_grant(valid_grant("F750", 1));
     TestHW modbus;
-    modbus.set_security_profile(SecurityProfile::ADOPTED);
+    modbus.set_api_provisioned_for_test(true);
+    modbus.set_picker_unlocked(true);
     modbus.set_protocol_is_modbus(true);
     modbus.set_model("F750");
     modbus.setup();
@@ -383,14 +402,14 @@ int main() {
     reset_all();
     store_grant(valid_grant());
     TestHW autodetect;
-    autodetect.set_security_profile(SecurityProfile::ADOPTED);
+    autodetect.set_api_provisioned_for_test(true);
     autodetect.setup();
     assert(App.buttons.empty());
     hear_model(autodetect, "F750");
     assert(autodetect.security_mode() == SecurityMode::CONTROL);
     assert(App.buttons.empty());  // metadata activated, but model-specific entities wait for reboot
     TestHW rebooted;
-    rebooted.set_security_profile(SecurityProfile::ADOPTED);
+    rebooted.set_api_provisioned_for_test(true);
     rebooted.set_model("F750");
     rebooted.setup();
     assert(rebooted.security_mode() == SecurityMode::CONTROL);
@@ -401,11 +420,12 @@ int main() {
   //     43005 as a sensor unless a v2 saved selection explicitly opts in.
   {
     reset_all();
-    TestHW factory;
-    factory.set_model("F750");
-    factory.setup();
+    TestHW unclaimed;
+    unclaimed.set_model("F750");
+    unclaimed.setup();
     assert(App.sensors.size() == HW_DEFAULTS_N);
-    assert(App.numbers.empty() && App.switches.empty() && App.selects.empty());
+    assert(App.numbers.empty() && non_system_switches() == 0 && App.selects.empty());
+    assert(std::find(App.switches.begin(), App.switches.end(), "Unlock Register Picker") != App.switches.end());
 
     reset_all();
     HeatWhisperSelection saved_default{};
@@ -413,22 +433,22 @@ int main() {
     saved_default.count = 1;
     saved_default.addrs[0] = 47011;
     store_selection(saved_default);
-    TestHW adopted;
-    adopted.set_security_profile(SecurityProfile::ADOPTED);
-    adopted.set_model("F750");
-    adopted.setup();
+    TestHW claimed;
+    claimed.set_api_provisioned_for_test(true);
+    claimed.set_model("F750");
+    claimed.setup();
     assert(App.sensors.size() == 1);
     assert(App.sensors.front() == "Heat Offset S1");
-    assert(App.numbers.empty() && App.switches.empty() && App.selects.empty());
+    assert(App.numbers.empty() && non_system_switches() == 0 && App.selects.empty());
 
     reset_all();
     store_grant(valid_grant());
     TestHW control;
-    control.set_security_profile(SecurityProfile::ADOPTED);
+    control.set_api_provisioned_for_test(true);
     control.set_model("F750");
     control.setup();
     assert(App.sensors.size() == HW_DEFAULTS_N);
-    assert(App.numbers.empty() && App.switches.empty() && App.selects.empty());
+    assert(App.numbers.empty() && non_system_switches() == 0 && App.selects.empty());
     TestPicker picker(&control);
     std::string j = picker.list_json();
     assert(json_row(j, "\"a\":43005").find("\"ro\":1") != std::string::npos);
@@ -446,7 +466,7 @@ int main() {
     store_selection(explicit_controls);
     store_grant(valid_grant());
     TestHW opted_in;
-    opted_in.set_security_profile(SecurityProfile::ADOPTED);
+    opted_in.set_api_provisioned_for_test(true);
     opted_in.set_model("F750");
     opted_in.setup();
     assert(App.numbers.size() == 2);
@@ -463,7 +483,7 @@ int main() {
     store_selection_v1(legacy);
     store_grant(valid_grant());
     TestHW migrated;
-    migrated.set_security_profile(SecurityProfile::ADOPTED);
+    migrated.set_api_provisioned_for_test(true);
     migrated.set_model("F750");
     migrated.setup();
     assert(App.sensors.size() == 1 && App.sensors.front() == "Degree Minutes");
@@ -485,13 +505,13 @@ int main() {
     store_selection(saved);
     store_grant(valid_grant("F1345"));
     TestHW hw;
-    hw.set_security_profile(SecurityProfile::ADOPTED);
+    hw.set_api_provisioned_for_test(true);
     hw.set_model("F1345");
     hw.setup();
     assert(App.sensors.size() == 2);
     assert(std::find(App.sensors.begin(), App.sensors.end(), "BT1 Outdoor") != App.sensors.end());
     assert(std::find(App.sensors.begin(), App.sensors.end(), "Heat Offset S1") != App.sensors.end());
-    assert(App.numbers.empty() && App.switches.empty() && App.selects.empty());
+    assert(App.numbers.empty() && non_system_switches() == 0 && App.selects.empty());
     HeatWhisperSelection loaded{};
     assert(hw.load_selection(&loaded));
     assert(loaded.count == 2);
@@ -504,13 +524,13 @@ int main() {
     reset_all();
     store_grant(valid_grant());
     TestHW hw;
-    hw.set_security_profile(SecurityProfile::ADOPTED);
+    hw.set_api_provisioned_for_test(true);
     hw.set_model("F750");
     hw.setup();
     assert(hw.security_mode() == SecurityMode::CONTROL);
     hear_model(hw, "F1345");
     assert(hw.model_reboot_required());
-    assert(hw.security_mode() == SecurityMode::ADOPTED);
+    assert(hw.security_mode() == SecurityMode::CLAIMED);
     assert(!stored_grant_valid());
     assert(!hw.enable_control("F750", 0, HW_FW_VERSION));  // stale active model is not confirmable
   }
@@ -521,7 +541,7 @@ int main() {
     reset_all();
     store_grant(valid_grant());
     TestHW hw;
-    hw.set_security_profile(SecurityProfile::ADOPTED);
+    hw.set_api_provisioned_for_test(true);
     hw.set_model("F750");
     hw.setup();
     assert(hw.security_mode() == SecurityMode::CONTROL);
@@ -551,7 +571,7 @@ int main() {
 
     assert(!hw.activate_model_("NoSuchModel"));
     assert(!hw.model_known());
-    assert(hw.security_mode() == SecurityMode::ADOPTED);
+    assert(hw.security_mode() == SecurityMode::CLAIMED);
     assert(!hw.register_write_allowed(40004));  // fallback rows are read-only
   }
 
@@ -560,7 +580,7 @@ int main() {
     reset_all();
     store_grant(valid_grant("F1345"));
     TestHW f1345;
-    f1345.set_security_profile(SecurityProfile::ADOPTED);
+    f1345.set_api_provisioned_for_test(true);
     f1345.set_model("F1345");
     f1345.setup();
     hear_data(f1345);
@@ -570,7 +590,7 @@ int main() {
     reset_all();
     store_grant(valid_grant("F750", 1));
     TestHW modbus;
-    modbus.set_security_profile(SecurityProfile::ADOPTED);
+    modbus.set_api_provisioned_for_test(true);
     modbus.set_protocol_is_modbus(true);
     modbus.set_model("F750");
     modbus.setup();
@@ -602,7 +622,7 @@ int main() {
   {
     reset_all();
     TestHW hw;
-    hw.set_security_profile(SecurityProfile::ADOPTED);
+    hw.set_api_provisioned_for_test(true);
     hw.set_model("F750");
     hw.setup();
     assert(!hw.enable_control("NoSuchModel", 0, HW_FW_VERSION));
@@ -617,7 +637,8 @@ int main() {
     assert(saved.version == kControlGrantVersion);
     assert(saved.protocol == 0 && saved.pending_reboot == 1);
     assert(std::strcmp(saved.confirmed_model, "F750") == 0);
-    assert(hw.security_mode() == SecurityMode::ADOPTED);
+    assert(hw.security_mode() == SecurityMode::CLAIMED);
+    assert(hw.control_pending_reboot());
     assert(!hw.control_enabled());
     hear_model(hw, "F750");
     assert(!hw.register_write_allowed(47011));
@@ -626,7 +647,7 @@ int main() {
     assert(stored_grant().pending_reboot == 1);  // checking mode must not consume the grant
 
     TestHW rebooted;
-    rebooted.set_security_profile(SecurityProfile::ADOPTED);
+    rebooted.set_api_provisioned_for_test(true);
     rebooted.set_model("F750");
     rebooted.setup();
     assert(stored_grant().pending_reboot == 0);
@@ -636,21 +657,21 @@ int main() {
     rebooted.queue_write(47011, 5);
     assert(rebooted.writes_.size() == 1);
 
-    TestHW factory;
-    assert(!factory.enable_control("F750", 0, HW_FW_VERSION));
+    TestHW unclaimed;
+    assert(!unclaimed.enable_control("F750", 0, HW_FW_VERSION));
     stub_pref_store().erase(HW_MODE_TYPE);  // isolate autodetection from the prior saved model
     TestHW unknown;
-    unknown.set_security_profile(SecurityProfile::ADOPTED);
+    unknown.set_api_provisioned_for_test(true);
     unknown.setup();
     assert(!unknown.enable_control("F750", 0, HW_FW_VERSION));
   }
 
-  // 8b. Re-enabling control revokes writes queued under the previous grant.
+  // 8b. Re-enabling or disabling control revokes queued writes immediately.
   {
     reset_all();
     store_grant(valid_grant());
     TestHW hw;
-    hw.set_security_profile(SecurityProfile::ADOPTED);
+    hw.set_api_provisioned_for_test(true);
     hw.set_model("F750");
     hw.setup();
     hear_data(hw);
@@ -659,28 +680,59 @@ int main() {
 
     assert(hw.enable_control("F750", 0, HW_FW_VERSION));
     assert(stored_grant().pending_reboot == 1);
-    assert(hw.security_mode() == SecurityMode::ADOPTED);
+    assert(hw.security_mode() == SecurityMode::CLAIMED);
     assert(hw.writes_.empty());  // the pending-reboot grant revokes queued writes
     hw.queue_write(47011, 9);
     assert(hw.writes_.empty());
+
+    reset_all();
+    store_grant(valid_grant());
+    TestHW disable_hw;
+    disable_hw.set_api_provisioned_for_test(true);
+    disable_hw.set_model("F750");
+    disable_hw.setup();
+    hear_data(disable_hw);
+    disable_hw.queue_write(47011, 5);
+    assert(disable_hw.writes_.size() == 1);
+    assert(disable_hw.disable_control());
+    assert(!stored_grant_valid());
+    assert(disable_hw.security_mode() == SecurityMode::CLAIMED);
+    assert(disable_hw.writes_.empty());
   }
 
-  // 9. Control enablement is an authenticated adopted-only action for the
-  //    active NIBE transport (native protocol 0 or Modbus-RTU protocol 1).
+  // 9. Picker unlock timeout auto-relocks safely across millis() rollover;
+  //    control/enable and control/disable require claimed + unlocked device.
   {
     reset_all();
-    TestHW factory;
-    factory.set_model("F750");
-    factory.setup();
-    TestPicker factory_picker(&factory);
-    assert(factory_picker.post("/heatwhisper/control/enable",
-                               {{"model", "F750"}, {"protocol", "0"},
-                                {"firmware", HW_FW_VERSION}}) == 403);
+    TestHW unclaimed;
+    unclaimed.set_model("F750");
+    unclaimed.setup();
+    TestPicker unclaimed_picker(&unclaimed);
+    assert(unclaimed_picker.post("/heatwhisper/control/enable",
+                                 {{"model", "F750"}, {"protocol", "0"},
+                                  {"firmware", HW_FW_VERSION}}) == 403);
+    assert(unclaimed_picker.post("/heatwhisper/control/disable", {}) == 403);
     assert(!stored_grant_valid());
 
     reset_all();
+    stub_millis = UINT32_MAX - 100;
+    TestHW lock_test;
+    lock_test.set_api_provisioned_for_test(true);
+    lock_test.set_model("F750");
+    lock_test.setup();
+    lock_test.set_picker_unlocked(true);
+    assert(lock_test.picker_unlocked());
+    stub_millis = (UINT32_MAX - 100) + kPickerUnlockTimeoutMs - 1;
+    lock_test.loop();
+    assert(lock_test.picker_unlocked());
+    stub_millis = (UINT32_MAX - 100) + kPickerUnlockTimeoutMs;
+    lock_test.loop();
+    assert(!lock_test.picker_unlocked());
+
+    reset_all();
     TestHW unknown;
-    unknown.set_security_profile(SecurityProfile::ADOPTED);
+    unknown.set_api_provisioned_for_test(true);
+    unknown.set_picker_unlocked(true);
     unknown.setup();
     TestPicker unknown_picker(&unknown);
     assert(unknown_picker.post("/heatwhisper/control/enable",
@@ -689,7 +741,8 @@ int main() {
 
     reset_all();
     TestHW modbus;
-    modbus.set_security_profile(SecurityProfile::ADOPTED);
+    modbus.set_api_provisioned_for_test(true);
+    modbus.set_picker_unlocked(true);
     modbus.set_protocol_is_modbus(true);
     modbus.set_model("F750");
     modbus.setup();
@@ -707,7 +760,7 @@ int main() {
     ControlGrant modbus_pending = stored_grant();
     assert(modbus_pending.pending_reboot == 1 && modbus_pending.protocol == 1);
     assert(std::strcmp(modbus_pending.confirmed_model, "F750") == 0);
-    assert(modbus.security_mode() == SecurityMode::ADOPTED);
+    assert(modbus.security_mode() == SecurityMode::CLAIMED);
 
     HeatWhisperSelection controls{};
     controls.version = 2;
@@ -715,7 +768,8 @@ int main() {
     controls.addrs[0] = 47011;
     store_selection(controls);
     TestHW modbus_rebooted;
-    modbus_rebooted.set_security_profile(SecurityProfile::ADOPTED);
+    modbus_rebooted.set_api_provisioned_for_test(true);
+    modbus_rebooted.set_picker_unlocked(true);
     modbus_rebooted.set_protocol_is_modbus(true);
     modbus_rebooted.set_model("F750");
     modbus_rebooted.setup();
@@ -727,17 +781,29 @@ int main() {
     assert(modbus_rebooted_picker.post("/heatwhisper/reset_alarm", {}) == 403);
 
     reset_all();
-    TestHW adopted;
-    adopted.set_security_profile(SecurityProfile::ADOPTED);
-    adopted.set_model("F750");
-    adopted.setup();
-    TestPicker picker(&adopted);
+    TestHW claimed;
+    claimed.set_api_provisioned_for_test(true);
+    claimed.set_model("F750");
+    claimed.setup();
+    TestPicker picker(&claimed);
     picker.handler.setup();
     assert(picker.base.authenticated_handlers == 1);
     assert(picker.base.unauthenticated_handlers == 0);
+    std::string locked_json = picker.list_json();
+    assert(locked_json.find("\"security_mode\":\"claimed\"") != std::string::npos);
+    assert(locked_json.find("\"picker_unlocked\":0") != std::string::npos);
+    assert(picker.post("/heatwhisper/control/enable",
+                       {{"model", "F750"}, {"protocol", "0"},
+                        {"firmware", HW_FW_VERSION}}) == 403);
+
+    claimed.set_picker_unlocked(true);
+    std::string unlocked_json = picker.list_json();
+    assert(unlocked_json.find("\"picker_unlocked\":1") != std::string::npos);
     AsyncWebServerRequest route;
     route.method_ = HTTP_POST;
     route.url_ = "/heatwhisper/control/enable";
+    assert(picker.handler.canHandle(&route));
+    route.url_ = "/heatwhisper/control/disable";
     assert(picker.handler.canHandle(&route));
     route.method_ = HTTP_GET;
     assert(!picker.handler.canHandle(&route));
@@ -761,10 +827,15 @@ int main() {
                        {{"model", "F750"}, {"protocol", "0"},
                         {"firmware", HW_FW_VERSION}}) == 200);
     assert(picker.last_body_ == "saved,reboot");
+    std::string pending_json = picker.list_json();
+    assert(pending_json.find("\"control_pending_reboot\":1") != std::string::npos);
     ControlGrant pending = stored_grant();
     assert(pending.pending_reboot == 1 && pending.protocol == 0);
     assert(std::strcmp(pending.confirmed_model, "F750") == 0);
-    assert(adopted.security_mode() == SecurityMode::ADOPTED);
+    assert(claimed.security_mode() == SecurityMode::CLAIMED);
+    assert(picker.post("/heatwhisper/control/disable", {}) == 200);
+    assert(picker.last_body_ == "disabled,reboot");
+    assert(!stored_grant_valid());
   }
 
   // 10. A saved protocol change revokes the grant and queued writes immediately.
@@ -772,7 +843,8 @@ int main() {
     reset_all();
     store_grant(valid_grant());
     TestHW hw;
-    hw.set_security_profile(SecurityProfile::ADOPTED);
+    hw.set_api_provisioned_for_test(true);
+    hw.set_picker_unlocked(true);
     hw.set_model("F750");
     hw.setup();
     hear_data(hw);
@@ -782,20 +854,29 @@ int main() {
     assert(picker.post("/heatwhisper/registers/mode",
                        {{"mode", "modbus"}, {"model", "F750"}}) == 200);
     assert(!stored_grant_valid());
-    assert(hw.security_mode() == SecurityMode::ADOPTED);
+    assert(hw.security_mode() == SecurityMode::CLAIMED);
     assert(hw.writes_.empty());
   }
 
-  // 11. Picker mutation is device-gated: factory denied; unknown model locked;
-  //    adopted selection still validates every address against active metadata.
+  // 11. Picker mutation is device-gated: unclaimed/locked denied; unknown model 409;
+  //     claimed+unlocked selection still validates every address against active metadata.
   {
     reset_all();
-    TestHW factory;
-    factory.set_model("F750");
-    factory.setup();
-    TestPicker factory_picker(&factory);
-    assert(factory_picker.post("/heatwhisper/registers/save", {{"addrs", "40004"}}) == 403);
-    assert(factory_picker.post("/heatwhisper/registers/mode", {{"mode", "nibe"}}) == 403);
+    TestHW unclaimed;
+    unclaimed.set_model("F750");
+    unclaimed.setup();
+    TestPicker unclaimed_picker(&unclaimed);
+    assert(unclaimed_picker.post("/heatwhisper/registers/save", {{"addrs", "40004"}}) == 403);
+    assert(unclaimed_picker.post("/heatwhisper/registers/mode", {{"mode", "nibe"}}) == 403);
+
+    reset_all();
+    TestHW locked;
+    locked.set_api_provisioned_for_test(true);
+    locked.set_model("F750");
+    locked.setup();
+    TestPicker locked_picker(&locked);
+    assert(locked_picker.post("/heatwhisper/registers/save", {{"addrs", "40004"}}) == 403);
+    assert(locked_picker.post("/heatwhisper/registers/mode", {{"mode", "nibe"}}) == 403);
 
     reset_all();
     HeatWhisperSelection non_fallback{};
@@ -804,21 +885,23 @@ int main() {
     non_fallback.addrs[0] = 47011;
     store_selection(non_fallback);
     TestHW unknown;
-    unknown.set_security_profile(SecurityProfile::ADOPTED);
+    unknown.set_api_provisioned_for_test(true);
+    unknown.set_picker_unlocked(true);
     unknown.setup();
     assert(App.sensors.size() == 10);  // saved model-specific rows cannot suppress fallback discovery
-    assert(App.numbers.empty() && App.switches.empty() && App.selects.empty());
+    assert(App.numbers.empty() && non_system_switches() == 0 && App.selects.empty());
     TestPicker unknown_picker(&unknown);
     assert(unknown_picker.post("/heatwhisper/registers/save", {{"addrs", "40004"}}) == 409);
     assert(unknown_picker.post("/heatwhisper/registers/mode", {{"mode", "nibe"}, {"model", "F750"}}) == 409);
     assert(unknown_picker.post("/heatwhisper/registers/mode", {{"mode", "modbus"}, {"model", "F750"}}) == 409);
 
     reset_all();
-    TestHW adopted;
-    adopted.set_security_profile(SecurityProfile::ADOPTED);
-    adopted.set_model("F750");
-    adopted.setup();
-    TestPicker picker(&adopted);
+    TestHW claimed;
+    claimed.set_api_provisioned_for_test(true);
+    claimed.set_picker_unlocked(true);
+    claimed.set_model("F750");
+    claimed.setup();
+    TestPicker picker(&claimed);
     assert(picker.post("/heatwhisper/registers/save", {{"addrs", "40004,47011:r"}}) == 200);
     assert(picker.post("/heatwhisper/registers/save", {{"addrs", "49999"}}) == 400);
     assert(picker.post("/heatwhisper/registers/save", {{"addrs", "40004:bad"}}) == 400);
@@ -865,11 +948,14 @@ def test_component_wires_control_authorization():
     hdr = open(HDR).read()
     cpp = open(CPP).read()
     assert '#include "control_grant.h"' in hdr
-    for api in ("set_security_profile", "security_profile() const", "security_mode() const",
-                "control_enabled() const", "enable_control", "invalidate_control_grant",
-                "revoke_control_grant", "register_write_allowed", "request_alarm_reset"):
+    for api in ("set_security_profile", "security_profile() const", "api_provisioned() const",
+                "security_mode() const", "security_mode_text() const", "control_enabled() const",
+                "enable_control", "disable_control", "picker_unlocked() const",
+                "set_picker_unlocked", "invalidate_control_grant", "revoke_control_grant",
+                "register_write_allowed", "request_alarm_reset"):
         assert api in hdr, f"missing component API: {api}"
-    assert "SecurityProfile security_profile_{SecurityProfile::FACTORY}" in hdr
+    assert "SecurityProfile security_profile_{SecurityProfile::UNIVERSAL}" in hdr
+    assert "kPickerUnlockTimeoutMs = 900000" in hdr
 
     queue = hdr.split("void queue_write")[1].split("void add_sensor")[0]
     assert "register_write_allowed(addr)" in queue
@@ -883,7 +969,8 @@ def test_component_wires_control_authorization():
 
     save = cpp.split("HeatWhisperPickerHandler::handle_save_")[1] \
               .split("HeatWhisperPickerHandler::handle_mode_save_")[0]
-    assert "security_profile() == SecurityProfile::FACTORY" in save
+    assert "!this->parent_->api_provisioned()" in save
+    assert "!this->parent_->picker_unlocked()" in save
     assert "model_known()" in save
     assert "parent_->meta_for" in save
 

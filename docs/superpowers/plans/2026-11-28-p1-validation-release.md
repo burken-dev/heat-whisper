@@ -280,11 +280,11 @@ Create `docs/testing/hardware-in-loop.md` covering:
 1. power-off wiring verification;
 2. first boot and model announcement;
 3. read-only sensor comparison against pump display;
-4. USB adoption and `CONTROL` enablement;
+4. USB/HA pairing, `Unlock Register Picker`, and `CONTROL` enablement;
 5. explicit picker writable opt-in, one bounded write, `accepted`/`confirmed` readback;
 6. network/bus loss and stale `Unavailable` + identical-value recovery behavior;
 7. device restart and Alarm 251 observation;
-8. recovery to native NIBE control (including USB factory reflash);
+8. recovery to native NIBE control (including USB erase/reflash);
 9. evidence capture for the compatibility matrix.
 
 - [ ] **Step 5: Run full host tests**
@@ -311,7 +311,7 @@ git commit -m "test: extract NIBE framing helpers and add replay/HIL validation"
 - Modify: `README.md`
 
 **Interfaces:**
-- Consumes: P0 factory names/defaults (`HW_FACTORY_NAMES`, `DEFAULT_ENABLED`, `DEFAULT_SENSORS`) and P0 `FACTORY` / `ADOPTED` / `CONTROL` behavior (where all defaults remain sensors until `CONTROL` is enabled **and** a saved selection explicitly opts rows into writable controls).
+- Consumes: P0 factory names/defaults (`HW_FACTORY_NAMES`, `DEFAULT_ENABLED`, `DEFAULT_SENSORS`) and P0 `UNCLAIMED` / `CLAIMED` / `CONTROL` behavior (where all defaults remain sensors until `CONTROL` is enabled **and** a saved selection explicitly opts rows into writable controls).
 - Produces: pinned entity contract for EffektGuard first, then EnergyWizard/EMHASS.
 
 - [ ] **Step 1: Write failing optimizer contract tests**
@@ -325,7 +325,7 @@ Assert EffektGuard's required HeatWhisper mapping (and cross-check against `cata
 - room: `sensor.heatwhisper_room_temp_s1`;
 - degree minutes: `sensor.heatwhisper_degree_minutes` (`43005`, read-only sensor by default even in `CONTROL` unless explicitly opted in via picker);
 - hot-water boost: `select.heatwhisper_temporary_lux` (`48132`, requires `CONTROL` + explicit picker writable selection);
-- writable entities (`number.*`, `select.*`, `switch.*`) do not exist in `FACTORY` or `ADOPTED` mode, and do not exist in `CONTROL` mode until explicitly saved in the picker.
+- writable entities (`number.*`, `select.*`, `switch.heatwhisper_allow_*`, `switch.heatwhisper_hot_water_production`) do not exist in `UNCLAIMED` or `CLAIMED` mode, and do not exist in `CONTROL` mode until explicitly saved in the picker.
 
 Add equivalent required-entity assertions for EnergyWizard and EMHASS documentation.
 
@@ -336,7 +336,7 @@ Expected: FAIL because no contract/guides exist.
 
 - [ ] **Step 3: Implement guides and contracts**
 
-1. Document exact setup order: flash factory → USB Improv → verify read-only HA discovery → USB-flash personalized adopted build → confirm model → enable `CONTROL` + reboot → save explicit writable entities in authenticated picker + reboot → configure optimizer.
+1. Document exact setup order: browser-flash universal image → USB Improv → mount in pump (auto-reboots once on model discovery) → add in HA (automatic Noise API key provisioning) → turn ON **Unlock Register Picker** in HA → enable `CONTROL` in picker UI + Restart → save explicit writable entities in picker + Restart → configure optimizer.
 2. Document entity IDs, units, ranges, and required control-mode + picker selections.
 3. Add warnings about NIBE Smart Control conflicts, stale `Unavailable` handling, and EEPROM-friendly write intervals.
 4. Add a dated manual-verification table; leave status `pending` until physically tested.
@@ -377,7 +377,7 @@ git commit -m "docs: pin optimizer entity contracts and setup guides"
 Assert:
 
 - `CHANGELOG.md` has an Unreleased section containing P0 security migration notes;
-- `SECURITY.md` states supported versions, local threat model, no WAN exposure, reporting route, USB-only adoption/recovery, and OTA trust boundary (including accepted factory public-update limitation);
+- `SECURITY.md` states supported versions, local threat model, no WAN exposure, reporting route, USB/HA pairing & recovery, and OTA trust boundary;
 - `CONTRIBUTING.md` lists `pytest`, `validate_register_maps.py`, `esphome config`, `esphome compile` commands and hardware evidence requirements;
 - issue templates request model, pump firmware, board, HeatWhisper version, security mode, and redacted diagnostics;
 - PR template requires P0/P1 evidence and migration notes.
@@ -396,11 +396,11 @@ Write concise, practical documents. Include a release trust checklist covering 2
 Add:
 
 - stable NIBE scope vs experimental opt-in;
-- factory/adopted/control summary and USB-only adoption/recovery;
+- `UNCLAIMED` / `CLAIMED` / `CONTROL` summary, HA-gated `Unlock Register Picker`, and USB recovery;
 - link to `docs/nibe-security-migration.md`;
 - link to `docs/nibe-compatibility.md`;
 - support expectations and security reporting route (`SECURITY.md`);
-- explicit "not for internet exposure" statement and accepted factory public-update limitation.
+- explicit "not for internet exposure" statement and accepted universal HTTPS update trust boundary.
 
 - [ ] **Step 5: Run full verification**
 

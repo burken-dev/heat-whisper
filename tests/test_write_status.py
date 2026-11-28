@@ -235,7 +235,7 @@ struct TestHW : HeatWhisperComponent {
 static void enable_control(TestHW &hw, bool modbus) {
   stub_millis = 1000;
   stub_tx_bytes.clear();
-  hw.set_security_profile(SecurityProfile::ADOPTED);
+  hw.set_api_provisioned_for_test(true);
   hw.set_protocol_is_modbus(modbus);
   assert(hw.activate_model_("F750"));
   hw.grant_ = ControlGrant{};

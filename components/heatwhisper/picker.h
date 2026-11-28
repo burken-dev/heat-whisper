@@ -24,6 +24,7 @@ class HeatWhisperPickerHandler final : public AsyncWebHandler, public Component 
   void handle_save_(AsyncWebServerRequest *request);
   void handle_mode_save_(AsyncWebServerRequest *request);
   void handle_control_enable_(AsyncWebServerRequest *request);
+  void handle_control_disable_(AsyncWebServerRequest *request);
   web_server_base::WebServerBase *base_;
   HeatWhisperComponent *parent_;
 };

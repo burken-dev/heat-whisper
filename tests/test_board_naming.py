@@ -34,7 +34,7 @@ def test_default_register_count_synced_across_docs_and_config():
     assert "17 registers" in readme
     flat_html = " ".join(html.split())
     flat_base = " ".join(base.split())
-    assert "17 model-supported registers" in flat_html and "18 defaults" not in html
+    assert "17 model-supported default sensors" in flat_html and "18 defaults" not in html
     assert "17 model-supported registers" in flat_base and "18 entities" not in base
     # Exact HA entity IDs documented in README for conservative default entities
     for eid in (
@@ -56,13 +56,13 @@ def test_default_register_count_synced_across_docs_and_config():
     assert "doens't" not in readme and "forcast" not in readme
 
 
-def test_public_docs_match_factory_adoption_flow():
+def test_public_docs_match_universal_flow():
     html = " ".join(open(os.path.join(REPO, "index.html")).read().split())
     base = " ".join(open(os.path.join(REPO, "packages", "base.yaml")).read().split())
     assert html.count("Improv over USB") >= 2
     assert "fallback AP" not in html and "captive portal" not in html
-    assert "Adopt over USB before using the picker" in html
-    assert "all sensors in factory/adopted modes" in html
-    assert "writable entities require explicit CONTROL opt-in" in html
-    assert "Defaults are up to 17 model-supported registers, all sensors" in base
-    assert "Writable entities require explicit CONTROL opt-in" in base
+    assert "click <b>Add</b> within 15 minutes of boot" in html
+    assert "Unlock Register Picker" in html
+    assert "reboots once automatically" in html
+    assert "17 model-supported registers, all sensors until CONTROL + explicit opt-in" in base
+    assert "CONTROL + explicit opt-in" in base

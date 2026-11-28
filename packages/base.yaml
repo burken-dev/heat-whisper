@@ -1,5 +1,5 @@
-# Common bridge configuration. Security-sensitive API/web/OTA/button blocks
-# live in security_factory.yaml or security_adopted.yaml.
+# Common bridge configuration. Security profiles live in security_universal.yaml
+# (default browser-flashable) or security_hardened.yaml (advanced YAML-managed).
 substitutions:
   # Release version (tag minus 'v'); CI overrides with -s fw_version. Must equal the OTA
   # manifest "version" or the HA update entity never clears. "dev" for local builds.
@@ -24,27 +24,32 @@ select:
     name: "Log Level"
     entity_category: config
 
+button:
+  - platform: restart
+    name: "Restart HeatWhisper"
+    entity_category: config
+
 # HeatWhisper. Native API is primary; MQTT is opt-in only (see bottom).
-# The pump alarm-reset button is registered at runtime only in CONTROL mode.
+# Unlock Register Picker (switch) and Reset Heat Pump Alarm (button, CONTROL only)
+# are registered at runtime by the component.
 heatwhisper:
   id: heatwhisper_bridge
   uart_id: heatwhisper_uart
-  # Registers are picked at runtime after USB adoption: open
-  # http://<node>/heatwhisper/registers, check what to expose (max 50),
-  # save, reboot. Defaults are up to 17 model-supported registers, all sensors in
-  # factory/adopted modes. Writable entities require explicit CONTROL opt-in,
-  # a saved selection, and reboot. Selections survive OTA.
+  # Registers are picked at runtime after Home Assistant claims the device
+  # (provisions API encryption): turn ON "Unlock Register Picker" in HA, open
+  # http://<node>/heatwhisper/registers, enable control or check registers
+  # (max 50), save, and press "Restart HeatWhisper". Defaults are up to
+  # 17 model-supported registers, all sensors until CONTROL + explicit opt-in.
   # First boot: flash once, wire to pump, done. The pump model is autodetected
-  # from its announcement — no model setting needed.
+  # from its announcement and reboots once automatically to expose model sensors.
   # Pump menu 5.2 (service menu, hold Back 7s): Modbus ON, all RMU systems OFF.
   # The bridge emulates a MODBUS40 accessory (fixed 0x20) — no slot to pick.
   # extra_poll: [10001]  # optional poll-without-entity (bring-up sniffing)
   # WARNING: writes to addr <20000 (1xxxx range) are dropped, never sent in the 0x6B slot.
   # flow_control_pin: GPIO18  # optional RS485 auto-direction pin (absent = no direction control)
   # Modbus-RTU mode, advanced only (NIBE via MODBUS40 accessory):
-  # No recompile needed: open http://<node>/heatwhisper/registers, pick the
-  # model under Modbus-RTU setup, Detect & save, reboot. The section is
-  # emphasized while no NIBE model is heard, collapses once one is.
+  # No recompile needed: once a model is known and picker is unlocked in HA, pick
+  # the model under Modbus-RTU setup, Detect & save, reboot.
   # YAML alternative (recompile):
   #   protocol: modbus_rtu
   #   model: F750        # required in modbus mode (one of the 15 compiled NIBE models)
@@ -90,6 +95,12 @@ text_sensor:
     name: "HeatWhisper version"
     lambda: 'return HW_FW_VERSION;'
     update_interval: 60s
+    entity_category: diagnostic
+  - platform: template
+    name: "HeatWhisper Security Mode"
+    id: heatwhisper_security_mode
+    lambda: 'return id(heatwhisper_bridge).security_mode_text();'
+    update_interval: 10s
     entity_category: diagnostic
   - platform: template
     name: "HeatWhisper Last Write Status"

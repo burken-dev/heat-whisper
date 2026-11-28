@@ -106,7 +106,7 @@ def test_manifest_esp_only():
 
 def test_alarm_reset_endpoint_delegates_to_policy():
     endpoint = CPP.split('if (url == ESPHOME_F("/heatwhisper/reset_alarm"))')[1] \
-                   .split("return;", 1)[0]
+                   .split('if (url == ESPHOME_F("/heatwhisper/control/enable"))', 1)[0]
     assert "request_alarm_reset()" in endpoint
     assert "queue_write(45171" not in endpoint
     assert "403" in endpoint

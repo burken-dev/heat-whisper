@@ -4,6 +4,9 @@
 #include "esphome/components/sensor/filter.h"
 #include "esphome/core/hal.h"
 #include "esphome/core/helpers.h"
+#ifdef USE_API_NOISE
+#include "esphome/components/api/api_server.h"
+#endif
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -103,14 +106,45 @@ bool HeatWhisperComponent::save_mode(uint8_t mode, const char *model) {
   return pref.save(&m);
 }
 
+bool HeatWhisperComponent::api_provisioned() const {
+  if (api_provisioned_override_ >= 0) return api_provisioned_override_ != 0;
+#ifdef USE_API_NOISE
+  return esphome::api::global_api_server != nullptr &&
+         esphome::api::global_api_server->get_noise_ctx().has_psk();
+#else
+  return false;
+#endif
+}
+
+const char *HeatWhisperComponent::security_mode_text() const {
+  switch (security_mode()) {
+    case SecurityMode::UNCLAIMED: return "unclaimed";
+    case SecurityMode::CLAIMED: return "claimed";
+    case SecurityMode::CONTROL: return "control";
+  }
+  return "unclaimed";
+}
+
+void HeatWhisperComponent::set_picker_unlocked(bool unlocked) {
+  if (unlocked && !api_provisioned()) {
+    picker_unlocked_ = false;
+    ESP_LOGW("heatwhisper", "Cannot unlock register picker before Home Assistant provisions an API encryption key");
+    if (picker_unlock_switch_ != nullptr) picker_unlock_switch_->publish_state(false);
+    return;
+  }
+  picker_unlocked_ = unlocked;
+  if (unlocked) picker_unlock_ms_ = millis();
+  if (picker_unlock_switch_ != nullptr) picker_unlock_switch_->publish_state(picker_unlocked_);
+}
+
 void HeatWhisperComponent::load_grant_() {
   grant_present_ = false;
   grant_ = ControlGrant{};
   ESPPreferenceObject pref = global_preferences->make_preference<ControlGrant>(HW_GRANT_TYPE, true);
   ControlGrant stored{};
   bool loaded = pref.load(&stored);
-  if (security_profile_ == SecurityProfile::FACTORY) {
-    if (loaded) invalidate_control_grant();  // factory boot persistently clears any grant
+  if (!api_provisioned()) {
+    if (loaded) invalidate_control_grant();  // unclaimed boot persistently clears any grant
     return;
   }
   if (!loaded) return;
@@ -141,41 +175,41 @@ void HeatWhisperComponent::invalidate_control_grant() const {
 void HeatWhisperComponent::revoke_control_grant() {
   invalidate_control_grant();
   while (!writes_.empty()) {
-    write_status_.begin(writes_.front().addr);
+    write_status_.begin(writes_.front().addr, writes_.front().raw, writes_.front().dedupe);
     writes_.pop_failed();
     write_status_.failed();
   }
 }
 
 SecurityMode HeatWhisperComponent::security_mode() const {
-  if (security_profile_ == SecurityProfile::FACTORY) {
+  if (!api_provisioned()) {
     if (grant_present_) invalidate_control_grant();
-    return SecurityMode::FACTORY;
+    return SecurityMode::UNCLAIMED;
   }
-  if (!grant_present_) return SecurityMode::ADOPTED;
+  if (!grant_present_) return SecurityMode::CLAIMED;
   if (!grant_valid(&grant_)) {
     invalidate_control_grant();
-    return SecurityMode::ADOPTED;
+    return SecurityMode::CLAIMED;
   }
   bool protocol_matches = grant_.protocol == (modbus_ ? 1u : 0u);
   if (!protocol_matches) {
     invalidate_control_grant();
-    return SecurityMode::ADOPTED;
+    return SecurityMode::CLAIMED;
   }
   // Autodetect may not have announced yet after OTA. Stay read-only without
   // destroying a grant that the forthcoming announcement can still confirm.
-  if (active_model_ == nullptr) return SecurityMode::ADOPTED;
+  if (active_model_ == nullptr) return SecurityMode::CLAIMED;
   bool model_matches = strcmp(active_model_->name, grant_.confirmed_model) == 0;
   if (!model_matches) {
     invalidate_control_grant();
-    return SecurityMode::ADOPTED;
+    return SecurityMode::CLAIMED;
   }
-  return effective_mode(security_profile_, &grant_, model_matches, protocol_matches);
+  return effective_mode(true, &grant_, model_matches, protocol_matches);
 }
 
 bool HeatWhisperComponent::enable_control(const std::string &model, uint8_t protocol,
                                           const std::string &firmware_confirmation) {
-  if (security_profile_ != SecurityProfile::ADOPTED) return false;
+  if (!api_provisioned()) return false;
   if (model_reboot_required_) return false;
   if (!model_known_ || active_model_ == nullptr || model != active_model_->name) return false;
   if (model.size() >= sizeof(grant_.confirmed_model)) return false;
@@ -192,10 +226,15 @@ bool HeatWhisperComponent::enable_control(const std::string &model, uint8_t prot
   grant_ = next;
   grant_present_ = true;
   while (!writes_.empty()) {
-    write_status_.begin(writes_.front().addr);
+    write_status_.begin(writes_.front().addr, writes_.front().raw, writes_.front().dedupe);
     writes_.pop_failed();
     write_status_.failed();
   }
+  return true;
+}
+
+bool HeatWhisperComponent::disable_control() {
+  revoke_control_grant();
   return true;
 }
 
@@ -394,6 +433,15 @@ void HeatWhisperComponent::create_entities() {
     }
     used_hashes.push_back(hash);
   }
+  if (picker_unlock_switch_ == nullptr) {
+    picker_unlock_switch_ = new HeatWhisperPickerUnlockSwitch();
+    picker_unlock_switch_->set_parent(this);
+    const char *unlock_title = "Unlock Register Picker";
+    App.register_switch(picker_unlock_switch_, unlock_title,
+                        fnv1_hash_object_id(unlock_title, strlen(unlock_title)),
+                        (uint32_t) ENTITY_CATEGORY_CONFIG << ENTITY_FIELD_ENTITY_CATEGORY_SHIFT);
+    picker_unlock_switch_->publish_state(picker_unlocked_);
+  }
   if (control_enabled() && !is_modbus()) {
     auto *reset = new HeatWhisperAlarmResetButton();
     reset->set_parent(this);
@@ -434,7 +482,18 @@ void HeatWhisperComponent::tx_(const uint8_t *d, size_t len) {
   ESP_LOGD("wire", "TX: %s", hw_hex(d, len).c_str());
 }
 void HeatWhisperComponent::loop() {
-  write_status_.tick(millis());
+  uint32_t loop_now = millis();
+  write_status_.tick(loop_now);
+  if (picker_unlocked_ && (!api_provisioned() || (loop_now - picker_unlock_ms_) >= kPickerUnlockTimeoutMs)) {
+    set_picker_unlocked(false);
+    ESP_LOGW("heatwhisper", "Register picker auto-locked");
+  }
+  if (pending_model_reboot_ && (loop_now - model_detected_ms_) >= kModelDetectRebootDelayMs) {
+    pending_model_reboot_ = false;
+    ESP_LOGW("heatwhisper", "Rebooting to expose full entities for detected model %s", model_.c_str());
+    App.safe_reboot();
+    return;
+  }
   if (bus_fresh_ && !bus_healthy()) {
     for (auto *sensor : sensors_) {
       // Feed NAN through DeltaFilter so recovery with the same value is not dropped,
@@ -746,9 +805,16 @@ void HeatWhisperComponent::on_frame_(const uint8_t *f, uint8_t n) {
         model_ = announced;
         const char *cur = active_model_ != nullptr ? active_model_->name : "";
         if (fallback_entities_) {
-          activate_model_(model_);  // picker/grant metadata advances; fallback entities stay read-only
+          bool known = activate_model_(model_);  // picker/grant metadata advances; fallback entities stay read-only
           if (cur[0] != '\0' && model_ != cur) revoke_control_grant();
           else (void) security_mode();  // confirm or invalidate a grant once the model becomes known
+          bool saved = save_mode(0, model_.c_str());
+          if (known && saved && !pending_model_reboot_) {
+            pending_model_reboot_ = true;
+            model_detected_ms_ = millis();
+            ESP_LOGW("heatwhisper", "Detected NIBE model %s; rebooting shortly to expose model sensors",
+                     model_.c_str());
+          }
         } else if (model_ != cur) {
           // Fail closed: model-specific entities keep their original metadata
           // until a reboot reloads the newly persisted model.
@@ -756,8 +822,10 @@ void HeatWhisperComponent::on_frame_(const uint8_t *f, uint8_t n) {
           revoke_control_grant();
           ESP_LOGW("heatwhisper", "Model changed %s -> %s; writes disabled until reboot",
                    cur, model_.c_str());
+          save_mode(0, model_.c_str());
+        } else {
+          save_mode(0, model_.c_str());
         }
-        save_mode(0, model_.c_str());
       }
     } else {
       bool decoded = false;
@@ -869,6 +937,9 @@ void HeatWhisperSwitch::write_state(bool state) {
   if (parent_ == nullptr) return;
   parent_->queue_write(addr_, state ? 1 : 0);
 }
+void HeatWhisperPickerUnlockSwitch::write_state(bool state) {
+  if (parent_ != nullptr) parent_->set_picker_unlocked(state);
+}
 void HeatWhisperAlarmResetButton::press_action() {
   if (parent_ != nullptr) parent_->request_alarm_reset();
 }
@@ -890,8 +961,14 @@ void HeatWhisperNumber::control(float value) {
 // ponytail: dependency-free page; fetch JSON, render checkboxes, POST addrs CSV back.
 static const char HW_PICKER_HTML[] = R"HTML(<!doctype html><html><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1"><title>HeatWhisper registers</title>
-<style>body{font-family:sans-serif;max-width:64em;margin:1em auto;padding:0 .6em}li{list-style:none;padding:.18em 0}.k{color:#666;font-size:.82em}.b{display:inline-block;padding:.05em .35em;border-radius:3px;font-size:.75em;font-weight:600;margin-left:.3em;vertical-align:middle}.b0{background:#eef4ee;color:#2b6a2b}.b1{background:#e6f0ff;color:#1456a0}.b2{background:#fff3cd;color:#856404}.b3{background:#fde2e2;color:#a01414}.bu{border:1px solid #a01414;color:#a01414;background:#fff}.ro{margin-left:.6em;font-size:.85em;color:#444;white-space:nowrap}.rw-warn{color:#a01414;font-size:.8em;margin-left:.4em}#warn{display:none;background:#fff3cd;border-left:4px solid #d39e00;padding:.55em .75em;margin:.6em 0;font-size:.9em}#warn.hi{background:#fdeaea;border-left-color:#c62828}</style>
+<style>body{font-family:sans-serif;max-width:64em;margin:1em auto;padding:0 .6em}li{list-style:none;padding:.18em 0}.k{color:#666;font-size:.82em}.b{display:inline-block;padding:.05em .35em;border-radius:3px;font-size:.75em;font-weight:600;margin-left:.3em;vertical-align:middle}.b0{background:#eef4ee;color:#2b6a2b}.b1{background:#e6f0ff;color:#1456a0}.b2{background:#fff3cd;color:#856404}.b3{background:#fde2e2;color:#a01414}.bu{border:1px solid #a01414;color:#a01414;background:#fff}.ro{margin-left:.6em;font-size:.85em;color:#444;white-space:nowrap}.rw-warn{color:#a01414;font-size:.8em;margin-left:.4em}#secbanner{background:#eef4ff;border-left:4px solid #1456a0;padding:.55em .75em;margin:.6em 0;font-size:.9em}#secbanner.locked{background:#fff8e1;border-left-color:#d39e00}#ctlbox{border:1px solid #ddd;border-radius:4px;padding:.55em .75em;margin:.6em 0}#warn{display:none;background:#fff3cd;border-left:4px solid #d39e00;padding:.55em .75em;margin:.6em 0;font-size:.9em}#warn.hi{background:#fdeaea;border-left-color:#c62828}</style>
 </head><body><h1>HeatWhisper register picker</h1><p id="note"></p>
+<div id="secbanner"></div>
+<div id="ctlbox"><strong>Heat Pump Control</strong> <span id="ctlstate" class="k"></span>
+<p id="ctlenwrap"><label><input type="checkbox" id="ctlchk"> I confirm the active model/protocol above and want to enable writable pump controls</label>
+<button id="ctlgo">Enable Heat Pump Control</button></p>
+<p id="ctldiswrap" style="display:none"><button id="ctloff">Disable Pump Control</button></p>
+<span id="ctlmsg"></span></div>
 <p>Pump model: <select id="nm"></select> <button id="nmgo">Set model</button> <button id="nmauto">Autodetect</button> <span id="nmmsg"></span></p>
 <div id="mbanner" style="background:#fff8e1;padding:.5em"></div>
 <details id="mdet"><summary>Modbus-RTU setup (advanced)</summary>
@@ -910,7 +987,11 @@ static const char HW_PICKER_HTML[] = R"HTML(<!doctype html><html><head><meta cha
 const Q=document.getElementById('q'),E=document.getElementById('eo'),L=document.getElementById('list'),
 C=document.getElementById('count'),N=document.getElementById('note'),M=document.getElementById('msg'),
 S=document.getElementById('save'),TF=document.getElementById('tf'),ADV=document.getElementById('adv'),
-W=document.getElementById('warn');let regs=[];
+W=document.getElementById('warn'),SB=document.getElementById('secbanner'),
+CS=document.getElementById('ctlstate'),CEW=document.getElementById('ctlenwrap'),
+CDW=document.getElementById('ctldiswrap'),CC=document.getElementById('ctlchk'),
+CG=document.getElementById('ctlgo'),CO=document.getElementById('ctloff'),CM=document.getElementById('ctlmsg');
+let regs=[],curMeta=null;
 const MM=document.getElementById('mm'),MG=document.getElementById('mgo'),
 MN=document.getElementById('mnibe'),GM=document.getElementById('mmsg'),
 DET=document.getElementById('mdet'),BAN=document.getElementById('mbanner');
@@ -972,11 +1053,34 @@ function render(){
 }
 function fmtList(arr){const m=arr.slice(0,12).map(r=>'  - '+r.a+' '+r.t);if(arr.length>12)m.push('  ...and '+(arr.length-12)+' more');return m.join('\n');}
 fetch('?format=json').then(r=>r.json()).then(j=>{
+curMeta=j;
 regs=(j.addrs||[]).map(r=>Object.assign({},r,{en:!!r.en,ro:!!r.ro,uncl:!!r.uncl}));
 N.textContent=(j.model==null?'Waiting for pump announcement — showing defaults.':'Model: '+j.model+' ('+(j.proto||'nibe')+')')+(j.reboot_required?' — model changed; reboot required. Showing the frozen active model.':'');
+const sm=(j.security_mode||'unclaimed').toUpperCase(),unlocked=!!j.picker_unlocked;
+SB.className=unlocked?'':'locked';
+if(sm==='UNCLAIMED'){SB.textContent='UNCLAIMED — add HeatWhisper in Home Assistant to provision API encryption, then turn ON "Unlock Register Picker" to make changes.';}
+else if(!unlocked){SB.textContent=sm+' (locked) — turn ON "Unlock Register Picker" in Home Assistant to edit registers, change mode, or enable control (auto-locks after 15 min).';}
+else{SB.textContent=sm+' (unlocked for configuration) · Bus: '+(j.bus_healthy?'healthy':'stale')+' · Last write: '+(j.write_status||'none');}
+for(const b of [S,NMG,NMA,MG,MN,RST,CG,CO]){if(b)b.disabled=!unlocked;}
+if(j.security_mode==='control'||j.control_pending_reboot){
+  CEW.style.display='none';CDW.style.display='block';
+  CS.textContent=j.control_pending_reboot?'(saved — press Restart HeatWhisper in Home Assistant to activate)':'(ACTIVE)';
+}else{
+  CEW.style.display='block';CDW.style.display='none';
+  CS.textContent=j.security_mode==='claimed'?'(read-only until enabled)':'(unclaimed — add in Home Assistant first)';
+}
+if(CG){CG.onclick=()=>{if(!CC.checked){CM.textContent='Tick the confirmation checkbox first.';return;}
+const protoCode=(j.proto==='modbus')?'1':'0';
+fetch('/heatwhisper/control/enable',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},
+body:'model='+encodeURIComponent(j.model||'')+'&protocol='+protoCode+'&firmware='+encodeURIComponent(j.fw_version||'')})
+.then(async r=>{CM.textContent=r.ok?'Control enabled — press "Restart HeatWhisper" in Home Assistant to activate.':'Failed: '+await r.text();})
+.catch(e=>{CM.textContent='Failed: '+e;});};}
+if(CO){CO.onclick=()=>{fetch('/heatwhisper/control/disable',{method:'POST',body:''})
+.then(async r=>{CM.textContent=r.ok?'Control disabled — press "Restart HeatWhisper" in Home Assistant to remove writable entities.':'Failed: '+await r.text();})
+.catch(e=>{CM.textContent='Failed: '+e;});};}
 if(NM){NM.innerHTML=(j.models||[]).map(m=>'<option'+(m.m===(j.model||'F750')?' selected':'')+'>'+esc(m.m)+'</option>').join('');
-NMG.onclick=()=>mpost('mode=nibe&model='+encodeURIComponent(NM.value),'Saved model. Reboot via ESPHome restart to apply.');
-NMA.onclick=()=>mpost('mode=nibe&model=','Reset to autodetect. Reboot via ESPHome restart to apply.');}
+NMG.onclick=()=>mpost('mode=nibe&model='+encodeURIComponent(NM.value),'Saved model. Press Restart HeatWhisper in Home Assistant to apply.');
+NMA.onclick=()=>mpost('mode=nibe&model=','Reset to autodetect. Press Restart HeatWhisper in Home Assistant to apply.');}
 if(RST){RST.onclick=()=>{fetch('/heatwhisper/reset_alarm',{method:'POST',body:''}).then(async r=>{RSTM.textContent=r.ok?'Alarm reset queued.':'Failed: '+await r.text()}).catch(e=>{RSTM.textContent='Failed: '+e;});};}
 MM.innerHTML=(j.modbus_models||[]).map(m=>'<option>'+esc(m)+'</option>').join('');
 if(j.runtime&&j.runtime.model)MM.value=j.runtime.model;
@@ -1000,7 +1104,7 @@ if(hr.length||un.length||ad.length){
 const a=sel.map(r=>r.a+(r.tier>0&&r.ro?':r':'')).join(',');
 fetch('/heatwhisper/registers/save',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},
 body:'addrs='+encodeURIComponent(a)}).then(async r=>{
-M.textContent=r.ok?'Saved. Reboot via ESPHome restart to apply.':'Save failed: '+await r.text()})
+M.textContent=r.ok?'Saved. Press Restart HeatWhisper in Home Assistant to apply.':'Save failed: '+await r.text()})
 .catch(e=>M.textContent='Save failed: '+e);};
 Q.oninput=render;E.onchange=render;L.onchange=render;
 TF.onchange=()=>{if(Number(TF.value)>=2)ADV.checked=true;render();};
@@ -1008,8 +1112,8 @@ ADV.onchange=()=>{if(!ADV.checked&&Number(TF.value)>=2)TF.value='-1';render();};
 function mpost(b,ok){fetch('/heatwhisper/registers/mode',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},
 body:b}).then(async r=>{GM.textContent=r.ok?ok:'Save failed: '+await r.text()}).catch(e=>GM.textContent='Save failed: '+e);}
 MG.onclick=()=>mpost('mode=modbus&model='+encodeURIComponent(MM.value),
-'Saved. Reboot via ESPHome restart to apply — values should appear within ~30s.');
-MN.onclick=()=>mpost('mode=nibe','Saved. Reboot via ESPHome restart to apply.');
+'Saved. Press Restart HeatWhisper in Home Assistant to apply — values should appear within ~30s.');
+MN.onclick=()=>mpost('mode=nibe','Saved. Press Restart HeatWhisper in Home Assistant to apply.');
 </script></body></html>)HTML";
 bool HeatWhisperPickerHandler::canHandle(AsyncWebServerRequest *request) const {
 #ifdef USE_ESP32
@@ -1019,10 +1123,11 @@ bool HeatWhisperPickerHandler::canHandle(AsyncWebServerRequest *request) const {
   const auto &url = request->url();
 #endif
   auto m = request->method();
-  return (m == HTTP_GET && url == ESPHOME_F("/heatwhisper/registers")) ||
+  return (m == HTTP_GET && (url == ESPHOME_F("/") || url == ESPHOME_F("/heatwhisper/registers"))) ||
          (m == HTTP_POST && url == ESPHOME_F("/heatwhisper/registers/save")) ||
          (m == HTTP_POST && url == ESPHOME_F("/heatwhisper/registers/mode")) ||
          (m == HTTP_POST && url == ESPHOME_F("/heatwhisper/control/enable")) ||
+         (m == HTTP_POST && url == ESPHOME_F("/heatwhisper/control/disable")) ||
          (m == HTTP_POST && url == ESPHOME_F("/heatwhisper/reset_alarm"));
 }
 void HeatWhisperPickerHandler::handleRequest(AsyncWebServerRequest *request) {
@@ -1037,7 +1142,15 @@ void HeatWhisperPickerHandler::handleRequest(AsyncWebServerRequest *request) {
       this->handle_control_enable_(request);
       return;
     }
+    if (url == ESPHOME_F("/heatwhisper/control/disable")) {
+      this->handle_control_disable_(request);
+      return;
+    }
     if (url == ESPHOME_F("/heatwhisper/reset_alarm")) {
+      if (!this->parent_->picker_unlocked()) {
+        request->send(403, "text/plain", "picker locked: turn ON Unlock Register Picker in Home Assistant");
+        return;
+      }
       if (!this->parent_->request_alarm_reset()) {
         request->send(403, "text/plain", "alarm reset requires active NIBE control and a healthy pump connection");
         return;
@@ -1180,12 +1293,28 @@ std::string HeatWhisperPickerHandler::list_json_() const {
     picker_esc_(o, HW_MODELS[mi].name);
     o += '"';
   }
-  o += "]}";
+  o += "],\"security_mode\":\"";
+  o += this->parent_->security_mode_text();
+  o += "\",\"picker_unlocked\":";
+  o += this->parent_->picker_unlocked() ? '1' : '0';
+  o += ",\"control_pending_reboot\":";
+  o += this->parent_->control_pending_reboot() ? '1' : '0';
+  o += ",\"fw_version\":\"";
+  picker_esc_(o, HW_FW_VERSION);
+  o += "\",\"bus_healthy\":";
+  o += this->parent_->bus_healthy() ? '1' : '0';
+  o += ",\"write_status\":\"";
+  picker_esc_(o, this->parent_->write_status_text());
+  o += "\"}";
   return o;
 }
 void HeatWhisperPickerHandler::handle_control_enable_(AsyncWebServerRequest *request) {
-  if (this->parent_->security_profile() != SecurityProfile::ADOPTED) {
-    request->send(403, "text/plain", "control enable requires an adopted profile");
+  if (!this->parent_->api_provisioned()) {
+    request->send(403, "text/plain", "unclaimed device: add HeatWhisper in Home Assistant first");
+    return;
+  }
+  if (!this->parent_->picker_unlocked()) {
+    request->send(403, "text/plain", "picker locked: turn ON Unlock Register Picker in Home Assistant");
     return;
   }
   if (!this->parent_->model_known()) {
@@ -1205,9 +1334,25 @@ void HeatWhisperPickerHandler::handle_control_enable_(AsyncWebServerRequest *req
   }
   request->send(200, "text/plain", "saved,reboot");
 }
+void HeatWhisperPickerHandler::handle_control_disable_(AsyncWebServerRequest *request) {
+  if (!this->parent_->api_provisioned()) {
+    request->send(403, "text/plain", "unclaimed device: add HeatWhisper in Home Assistant first");
+    return;
+  }
+  if (!this->parent_->picker_unlocked()) {
+    request->send(403, "text/plain", "picker locked: turn ON Unlock Register Picker in Home Assistant");
+    return;
+  }
+  this->parent_->disable_control();
+  request->send(200, "text/plain", "disabled,reboot");
+}
 void HeatWhisperPickerHandler::handle_save_(AsyncWebServerRequest *request) {
-  if (this->parent_->security_profile() == SecurityProfile::FACTORY) {
-    request->send(403, "text/plain", "factory profile: read-only");
+  if (!this->parent_->api_provisioned()) {
+    request->send(403, "text/plain", "unclaimed device: add HeatWhisper in Home Assistant first");
+    return;
+  }
+  if (!this->parent_->picker_unlocked()) {
+    request->send(403, "text/plain", "picker locked: turn ON Unlock Register Picker in Home Assistant");
     return;
   }
   if (this->parent_->model_reboot_required()) {
@@ -1256,8 +1401,12 @@ void HeatWhisperPickerHandler::handle_save_(AsyncWebServerRequest *request) {
   request->send(200, "text/plain", "saved,reboot");
 }
 void HeatWhisperPickerHandler::handle_mode_save_(AsyncWebServerRequest *request) {
-  if (this->parent_->security_profile() == SecurityProfile::FACTORY) {
-    request->send(403, "text/plain", "factory profile: read-only");
+  if (!this->parent_->api_provisioned()) {
+    request->send(403, "text/plain", "unclaimed device: add HeatWhisper in Home Assistant first");
+    return;
+  }
+  if (!this->parent_->picker_unlocked()) {
+    request->send(403, "text/plain", "picker locked: turn ON Unlock Register Picker in Home Assistant");
     return;
   }
   if (!this->parent_->model_known()) {

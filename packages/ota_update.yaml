@@ -1,5 +1,6 @@
-# Factory-only manual public HTTPS pull update on ESP32/S3. Adopted profiles use
-# encrypted native OTA instead; Pico W always stays manual UF2 over USB.
+# Universal ESP32/S3 manual public HTTPS pull update (triggered from encrypted
+# Home Assistant API only). Hardened YAML builds omit this package in favor of
+# encrypted native OTA; Pico W stays manual UF2 over USB.
 http_request:
 ota:
   - platform: http_request

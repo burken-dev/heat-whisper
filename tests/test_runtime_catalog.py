@@ -21,7 +21,7 @@ STUBS = {
 #pragma once
 namespace esphome {
 namespace setup_priority {
-inline constexpr float AFTER_WIFI = 100.0f;
+inline constexpr float AFTER_WIFI = 200.0f;
 }
 class Component {
  public:
@@ -39,6 +39,7 @@ namespace esphome {
 template <typename... Args>
 inline void stub_log(Args &&...args) { ((void) args, ...); }
 }  // namespace esphome
+#define ESP_LOGI(tag, ...) ::esphome::stub_log(__VA_ARGS__)
 #define ESP_LOGW(tag, ...) ::esphome::stub_log(__VA_ARGS__)
 #define ESP_LOGD(tag, ...) ::esphome::stub_log(__VA_ARGS__)
 #define ESP_LOGE(tag, ...) ::esphome::stub_log(__VA_ARGS__)
@@ -248,11 +249,13 @@ class Application {
  public:
   std::vector<std::string> sensors, numbers, switches, selects;
   std::vector<button::Button *> buttons;
+  int reboot_count{0};
   void register_sensor(sensor::Sensor *, const char *title, uint32_t, uint32_t) { sensors.push_back(title); }
   void register_number(number::Number *, const char *title, uint32_t, uint32_t) { numbers.push_back(title); }
   void register_switch(switch_::Switch *, const char *title, uint32_t, uint32_t) { switches.push_back(title); }
   void register_select(select::Select *, const char *title, uint32_t, uint32_t) { selects.push_back(title); }
   void register_button(button::Button *button, const char *, uint32_t, uint32_t) { buttons.push_back(button); }
+  void safe_reboot() { reboot_count++; }
 };
 inline Application App;
 }  // namespace esphome
@@ -337,9 +340,16 @@ static std::string json_row(const std::string &j, const char *addr_key) {
 
 static void reset_app() {
   App.sensors.clear(); App.numbers.clear(); App.switches.clear(); App.selects.clear(); App.buttons.clear();
+  App.reboot_count = 0;
+}
+static size_t non_system_switches() {
+  size_t n = 0;
+  for (const auto &s : App.switches)
+    if (s != "Unlock Register Picker") n++;
+  return n;
 }
 static size_t entity_count() {
-  return App.sensors.size() + App.numbers.size() + App.switches.size() + App.selects.size();
+  return App.sensors.size() + App.numbers.size() + non_system_switches() + App.selects.size();
 }
 // 5C 00 20 6D LEN [3 pad bytes] model-bytes CHK; parse_model reads f[8..n-2].
 static std::vector<uint8_t> announcement(const char *model) {
@@ -393,7 +403,7 @@ int main() {
     assert(!hw.model_known());
     assert(entity_count() == 10);
     assert(App.sensors.size() == 10);
-    assert(App.numbers.empty() && App.switches.empty() && App.selects.empty());
+    assert(App.numbers.empty() && non_system_switches() == 0 && App.selects.empty());
     stub_millis = 121000;
     hw.loop();
     assert(entity_count() == 10);
@@ -412,7 +422,7 @@ int main() {
     assert(hw.active_model()->meta == HW_MODEL_F750);
     assert(entity_count() == 10);
     assert(App.sensors.size() == 10);
-    assert(App.numbers.empty() && App.switches.empty() && App.selects.empty());
+    assert(App.numbers.empty() && non_system_switches() == 0 && App.selects.empty());
     assert(!hw.model_reboot_required());
   }
   // 5b. Defaults are filtered against each active model's own map.
@@ -461,7 +471,8 @@ int main() {
     hw.queue_write(47011, 5);
     assert(hw.writes_.empty());  // new writes dropped
     assert(!hw.register_write_allowed(47011));
-    hw.set_security_profile(SecurityProfile::ADOPTED);
+    hw.set_api_provisioned_for_test(true);
+    hw.set_picker_unlocked(true);
     TestPicker picker(&hw);
     AsyncWebServerRequest save_req;
     save_req.method_ = HTTP_POST;
@@ -519,7 +530,7 @@ int main() {
     assert(hw.active_model()->meta == HW_MODEL_F1345);
     assert(!hw.model_reboot_required());
     assert(entity_count() == 10);
-    assert(App.numbers.empty() && App.switches.empty() && App.selects.empty());
+    assert(App.numbers.empty() && non_system_switches() == 0 && App.selects.empty());
   }
   // 9. Picker JSON follows the active model (member meta_for, not globals).
   {
@@ -545,6 +556,38 @@ int main() {
     assert(row.find("EB100-EP15-BT3 Return temp") != std::string::npos);
     assert(row.find("\"kind\":\"sensor\"") != std::string::npos);
     assert(row.find("\"tier\":0") != std::string::npos);
+  }
+  // 10. Auto-reboot once after first known 0x6D announcement in fallback mode; unknown does not.
+  {
+    reset_app();
+    stub_millis = 1000;
+    TestHW hw;
+    hw.setup();
+    auto send_ann = [&](const char *name) {
+      std::vector<uint8_t> f = {0x5C, 0x00, 0x20, 0x6D, 0x00, 0x00, 0x00, 0x00};
+      for (const char *p = name; *p; p++) f.push_back((uint8_t) *p);
+      f[4] = (uint8_t) (f.size() - 5);
+      f.push_back(nibe::calc_crc_5c(f.data()));
+      hw.on_frame_(f.data(), (uint8_t) f.size());
+    };
+    send_ann("UNKNOWN_PUMP");
+    stub_millis = 10000;
+    hw.loop();
+    assert(App.reboot_count == 0);
+    assert(!hw.model_known());
+    assert(hw.get_model() == "UNKNOWN_PUMP");
+
+    stub_millis = 11000;
+    send_ann("F750");
+    assert(hw.get_model() == "F750");
+    stub_millis = 11000 + kModelDetectRebootDelayMs - 1;
+    hw.loop();
+    assert(App.reboot_count == 0);
+    stub_millis = 11000 + kModelDetectRebootDelayMs;
+    hw.loop();
+    assert(App.reboot_count == 1);
+    hw.loop();
+    assert(App.reboot_count == 1);
   }
   printf("runtime catalog harness ok\n");
   return 0;

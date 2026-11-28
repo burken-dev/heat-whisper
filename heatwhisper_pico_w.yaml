@@ -4,7 +4,7 @@ esphome:
 packages:
   base: !include packages/base.yaml
   hw: !include packages/pico_w_base.yaml
-  security: !include packages/security_factory.yaml
+  security: !include packages/security_universal.yaml
 external_components:
   - source:
       type: local

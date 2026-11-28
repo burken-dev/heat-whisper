@@ -42,10 +42,12 @@ def test_nibe_bus_answers_only_modbus40():
 
 
 def test_security_profiles_have_no_static_alarm_reset_button():
-    for name in ("base.yaml", "security_factory.yaml", "security_adopted.yaml"):
+    for name in ("base.yaml", "security_universal.yaml", "security_hardened.yaml"):
         src = _read(os.path.join(REPO, "packages", name))
-        assert "Reset Heat Pump Alarm" not in src
-        assert "45171" not in src
+        uncommented = "\n".join(line for line in src.splitlines()
+                                if not line.lstrip().startswith("#"))
+        assert "Reset Heat Pump Alarm" not in uncommented
+        assert "45171" not in uncommented
 
 
 def test_rx_loop_supports_modbus_frame_len_80():

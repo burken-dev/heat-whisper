@@ -189,7 +189,7 @@ def test_heatwhisper_wires_write_queue():
     # The web reset path bypasses dedupe; static factory/adopted YAML has no reset button.
     assert "queue_write(45171, 1, false)" in cpp
     assert "queue_write(45171, 1)" not in cpp
-    for name in ("base.yaml", "security_factory.yaml", "security_adopted.yaml"):
+    for name in ("base.yaml", "security_universal.yaml", "security_hardened.yaml"):
         profile = open(os.path.join(REPO, "packages", name)).read()
         assert "queue_write(45171, 1, false)" not in profile
 

@@ -7,14 +7,14 @@
 namespace esphome {
 namespace heatwhisper {
 
-enum class SecurityProfile : uint8_t { FACTORY, ADOPTED };
-enum class SecurityMode : uint8_t { FACTORY, ADOPTED, CONTROL };
+enum class SecurityProfile : uint8_t { UNIVERSAL, HARDENED };
+enum class SecurityMode : uint8_t { UNCLAIMED, CLAIMED, CONTROL };
 
 static constexpr uint32_t kControlGrantVersion = 1;
 
-// Only this grant is persisted. Mode is always derived from the compiled
-// profile, active model/protocol, and grant; firmware version is deliberately
-// absent so a matching adopted OTA preserves control.
+// Only this grant is persisted. Mode is always derived from whether the API
+// encryption key is provisioned, active model/protocol, and grant; firmware
+// version is deliberately absent so compatible updates preserve control.
 struct ControlGrant {
   uint32_t version{1};
   uint8_t protocol{0};  // 0=nibe, 1=modbus (matches HeatWhisperMode.mode)
@@ -31,11 +31,11 @@ inline bool grant_valid(const ControlGrant *grant) {
   return grant->confirmed_model[sizeof(grant->confirmed_model) - 1] == '\0';
 }
 
-inline SecurityMode effective_mode(SecurityProfile profile, const ControlGrant *grant,
+inline SecurityMode effective_mode(bool api_provisioned, const ControlGrant *grant,
                                    bool model_matches, bool protocol_matches) {
-  if (profile == SecurityProfile::FACTORY) return SecurityMode::FACTORY;
-  if (!grant_valid(grant) || grant->pending_reboot != 0) return SecurityMode::ADOPTED;
-  if (!model_matches || !protocol_matches) return SecurityMode::ADOPTED;
+  if (!api_provisioned) return SecurityMode::UNCLAIMED;
+  if (!grant_valid(grant) || grant->pending_reboot != 0) return SecurityMode::CLAIMED;
+  if (!model_matches || !protocol_matches) return SecurityMode::CLAIMED;
   return SecurityMode::CONTROL;
 }
 

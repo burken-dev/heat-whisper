@@ -149,6 +149,7 @@ inline void stub_warn(Args &&...args) {
 template <typename... Args>
 inline void stub_log(Args &&...args) { ((void) args, ...); }
 }  // namespace esphome
+#define ESP_LOGI(tag, ...) ::esphome::stub_log(__VA_ARGS__)
 #define ESP_LOGW(tag, ...) ::esphome::stub_warn(__VA_ARGS__)
 #define ESP_LOGD(tag, ...) ::esphome::stub_log(__VA_ARGS__)
 #define ESP_LOGE(tag, ...) ::esphome::stub_log(__VA_ARGS__)
@@ -253,7 +254,7 @@ static void append_crc(std::vector<uint8_t> &frame) {
 }
 
 static void enable_control(TestHW &hw, uint8_t protocol) {
-  hw.set_security_profile(SecurityProfile::ADOPTED);
+  hw.set_api_provisioned_for_test(true);
   hw.set_protocol_is_modbus(protocol == 1);
   hw.set_model("F750");
   hw.setup();
@@ -484,7 +485,7 @@ int main() {
     hw.queue_write(47011, 5);
     assert(hw.writes_.size() == 1);
     hw.grant_.pending_reboot = 1;  // authorization changed after enqueue
-    assert(hw.security_mode() == SecurityMode::ADOPTED);
+    assert(hw.security_mode() == SecurityMode::CLAIMED);
 
     std::vector<uint8_t> slot = {0x5C, 0x00, 0x20, 0x6B, 0x00, 0x00};
     slot.back() = nibe::calc_crc_5c(slot.data());
