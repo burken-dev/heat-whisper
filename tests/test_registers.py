@@ -2,9 +2,9 @@
 import json, os
 
 
-def test_merge_prefers_nonzero_minmax():
-    # first-wins would lock in 0/0 (corrupt filter off, number clamp open);
-    # _by_reg is shared with the catalog, so cover it via generate_catalog_header.
+def test_per_model_bounds_not_merged():
+    # P0: a shared global table let one model's 0/0 (or R/W) metadata leak into
+    # another model; each model must keep its own bounds.
     from components.heatwhisper.registers import generate_catalog_header
     models = {
         "A": [{"register": "43005", "factor": 10, "size": "s16",
@@ -13,8 +13,10 @@ def test_merge_prefers_nonzero_minmax():
                "mode": "R/W", "min": "-30000", "max": "30000"}],
     }
     hdr = generate_catalog_header(models, {})
-    entry = hdr[hdr.index("{43005,"):hdr.index("{43005,") + 80]
-    assert "-30000" in entry and "30000" in entry
+    a = hdr.split("HW_MODEL_A[] = {", 1)[1].split("};", 1)[0]
+    b = hdr.split("HW_MODEL_B[] = {", 1)[1].split("};", 1)[0]
+    assert "{43005,10,3,1,0,0," in a
+    assert "{43005,10,3,1,-30000,30000," in b
 
 
 def test_real_43005_resolves_nonzero_minmax():
@@ -26,7 +28,8 @@ def test_real_43005_resolves_nonzero_minmax():
             with open(os.path.join(mdir, f)) as fh:
                 models[f[:-5]] = json.load(fh)
     hdr = generate_catalog_header(models, {})
-    entry = hdr[hdr.index("{43005,"):hdr.index("{43005,") + 80]
+    block = hdr.split("HW_MODEL_F1145[] = {", 1)[1].split("};", 1)[0]
+    entry = block[block.index("{43005,"):block.index("{43005,") + 80]
     assert "-30000" in entry and "30000" in entry
 
 

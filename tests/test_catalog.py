@@ -1,13 +1,137 @@
+# tests/test_catalog.py — per-model catalog contract: no global metadata merge,
+# model-scoped HwMeta arrays, read-only fallback, conflict rejection.
+import json
 import os
-from components.heatwhisper.registers import (MAX_SELECTION, DEFAULT_ENABLED, normalize_model, _by_reg)
+import re
+
+import pytest
+
+from components.heatwhisper.registers import (
+    DEFAULT_ENABLED, MAX_SELECTION, TIER_ADVANCED, TIER_RO,
+    generate_catalog_header, normalize_model,
+)
+
+TDIR = os.path.join(os.path.dirname(__file__), "..", "components", "heatwhisper")
+
+# One HwMeta row: {addr,factor,size,rw,min,max,fc,wo,"title","unit",dc,uom,sc,hint_kind,"opts"}
+ROW_RE = re.compile(
+    r'\{(\d+),(-?\d+),(\d+),(\d+),(-?\d+),(-?\d+),(\d+),(\d+),'
+    r'"((?:[^"\\]|\\.)*)","((?:[^"\\]|\\.)*)",'
+    r'(\d+),(\d+),(\d+),(-?\d+),"((?:[^"\\]|\\.)*)"\}')
+
+
+def _array(hdr, name):
+    return hdr.split(name + "[] = {", 1)[1].split("};", 1)[0]
+
+
+def _rows(hdr, name):
+    return [m.groups() for m in ROW_RE.finditer(_array(hdr, name))]
+
+
+def _row(hdr, name, addr):
+    for r in _rows(hdr, name):
+        if int(r[0]) == addr:
+            return r
+    raise AssertionError(f"register {addr} not found in {name}")
+
+
+def _real_models():
+    mdir = os.path.join(TDIR, "models")
+    return {f[:-5]: json.load(open(os.path.join(mdir, f)))
+            for f in sorted(os.listdir(mdir)) if f.endswith(".json")}
+
+
+@pytest.fixture(scope="module")
+def real_hdr():
+    hints = json.load(open(os.path.join(TDIR, "entity_hints.json")))
+    transports = {k: v for k, v in json.load(open(os.path.join(TDIR, "transports.json"))).items()
+                  if not k.startswith("_")}
+    return generate_catalog_header(_real_models(), hints, transports)
+
 
 def test_normalize_model():
     assert normalize_model("F750-42") == "F75042"
     assert normalize_model("f750") == "F750"
     assert normalize_model("") == ""
 
+
+def test_f750_40018_is_readonly_hot_gas(real_hdr):
+    r = _row(real_hdr, "HW_MODEL_F750", 40018)
+    assert int(r[3]) == TIER_RO
+    assert r[8] == "EB100-EP14-BT14 Hot Gas Temp"
+
+
+def test_vvms320_40018_is_writable_degree_minutes(real_hdr):
+    r = _row(real_hdr, "HW_MODEL_VVMS320", 40018)
+    assert int(r[3]) == TIER_ADVANCED
+    assert r[9] == "GM"
+    assert (int(r[1]), int(r[2]), int(r[4]), int(r[5])) == (10, 3, -30000, 30000)
+
+
+def test_f1345_40011_keeps_own_readonly_s16(real_hdr):
+    r = _row(real_hdr, "HW_MODEL_F1345", 40011)
+    assert int(r[3]) == TIER_RO
+    assert (int(r[1]), int(r[2])) == (10, 3)  # s16, not VVMS320's writable s32
+    assert r[8] == "EB100-EP15-BT3 Return temp"
+
+
+def test_no_global_meta_table(real_hdr):
+    for gone in ("HW_META[]", "HW_META_N", "HW_TITLES", "HW_STRS", "HW_HINTS"):
+        assert gone not in real_hdr, f"global {gone} must not survive per-model emission"
+
+
+def test_fallback_meta_all_readonly(real_hdr):
+    rows = _rows(real_hdr, "HW_FALLBACK_META")
+    assert rows, "HW_FALLBACK_META missing"
+    assert all(int(r[3]) == TIER_RO for r in rows)
+    assert [int(r[0]) for r in rows] == sorted(DEFAULT_ENABLED)
+    assert f"HW_FALLBACK_META_N = {len(DEFAULT_ENABLED)}" in real_hdr
+    # decode fields come from the documented F1145 reference, not a cross-model merge
+    r = _row(real_hdr, "HW_FALLBACK_META", 43005)
+    assert (int(r[1]), int(r[2]), int(r[4]), int(r[5])) == (10, 3, -30000, 30000)
+    assert _row(real_hdr, "HW_FALLBACK_META", 40004)[8] == "BT1 Outdoor Temperature"
+
+
+def test_fallback_without_reference_model_stays_conservative():
+    hdr = generate_catalog_header({"X": [{"register": "40004", "factor": 10, "size": "s16",
+                                          "mode": "R", "titel": "T", "unit": "°C"}]}, {})
+    rows = _rows(hdr, "HW_FALLBACK_META")
+    assert [int(r[0]) for r in rows] == sorted(DEFAULT_ENABLED)
+    assert all(int(r[3]) == TIER_RO for r in rows)
+    assert '{40004,1,3,0,0,0,3,0,"Register 40004","",0,0,0,-1,""}' in hdr
+
+
+def test_conflicting_rows_same_model_raise():
+    base = {"register": "40018", "factor": 10, "size": "s16", "mode": "R",
+            "titel": "Hot Gas Temp", "unit": "°C", "min": "0", "max": "0"}
+    models = {"M": [base, dict(base, mode="R/W", titel="Degree Minutes")]}
+    with pytest.raises(ValueError):
+        generate_catalog_header(models, {})
+
+
+def test_identical_duplicate_rows_dedupe():
+    base = {"register": "40018", "factor": 10, "size": "s16", "mode": "R",
+            "titel": "Hot Gas Temp", "unit": "°C", "min": "0", "max": "0"}
+    hdr = generate_catalog_header({"M": [base, dict(base)]}, {})
+    assert len(_rows(hdr, "HW_MODEL_M")) == 1
+    assert '{"M",HW_MODEL_M,1}' in hdr
+
+
+def test_model_rows_sorted_by_address(real_hdr):
+    for name in ("HW_MODEL_F750", "HW_MODEL_VVMS320", "HW_MODEL_F1345"):
+        addrs = [int(r[0]) for r in _rows(real_hdr, name)]
+        assert addrs == sorted(set(addrs))
+
+
+def test_hint_metadata_lives_in_model_rows(real_hdr):
+    r = _row(real_hdr, "HW_MODEL_F750", 47041)
+    assert int(r[13]) == 3 and r[14] == "0:Eco;1:Normal;2:Luxury;4:Smart"
+    assert int(_row(real_hdr, "HW_MODEL_F750", 47371)[13]) == 2
+    r = _row(real_hdr, "HW_MODEL_F750", 40004)
+    assert int(r[13]) == -1 and r[14] == ""
+
+
 def test_generate_catalog_header_layout():
-    from components.heatwhisper.registers import generate_catalog_header
     models = {"F750": [
         {"register": "40004", "factor": 10, "size": "s16", "mode": "R",
          "titel": "BT1 Outdoor Temperature", "unit": "°C", "min": "-500", "max": "500"},
@@ -16,18 +140,17 @@ def test_generate_catalog_header_layout():
     hints = {"47041": {"type": "select", "options": [[0, "Eco"], [1, "Normal"]]},
              "47371": {"type": "switch"}}
     hdr = generate_catalog_header(models, hints)
-    assert "HW_META" in hdr and "HW_TITLES" in hdr
     assert "HW_MODEL_F750" in hdr and "HW_MODELS" in hdr
-    assert "HW_DEFAULTS" in hdr and "HW_HINTS" in hdr
-    assert "HW_MAX_SELECTION = 50" in hdr
-    assert "{40004,10,3,0,-500,500,3,0}" in hdr
-    assert "BT1 Outdoor Temperature" in hdr
+    assert "HW_DEFAULTS" in hdr and "HW_MAX_SELECTION = 50" in hdr
+    assert "struct HwModel { const char *name; const HwMeta *meta; uint16_t meta_n; };" in hdr
+    assert '{"F750",HW_MODEL_F750,2}' in hdr
+    assert '{40004,10,3,0,-500,500,3,0,"BT1 Outdoor Temperature","°C",0,0,0,-1,""}' in hdr
     assert "0:Eco;1:Normal" in hdr
 
+
 def test_generate_catalog_header_unknown_size_falls_back_to_s16():
-    from components.heatwhisper.registers import generate_catalog_header
     models = {"VVMS320": [
         {"register": "31561", "factor": "1", "size": "", "mode": "R",
          "titel": "Datum periodisk varmvatten", "unit": "", "min": "", "max": ""}]}
     hdr = generate_catalog_header(models, {})
-    assert "{31561,1,3,0,0,0,3,0}" in hdr
+    assert "{31561,1,3,0,0,0,3,0," in hdr

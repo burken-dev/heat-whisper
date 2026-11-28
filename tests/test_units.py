@@ -47,9 +47,9 @@ def test_catalog_header_carries_string_indices():
     # codegen-time pool indices (1-based, 0 = unset)
     hdr = generate_catalog_header(models, {},
                                   str_idx={"uom": {"°C": 3}, "dc": {"temperature": 5}})
-    assert "HW_STRS" in hdr and "HW_STRS_N = 2" in hdr
-    assert "{40004,5,3,1}" in hdr  # dc=temperature, uom=°C, sc=measurement
-    assert "{47041,0,0,0}" in hdr  # unitless -> identical to today's behavior
+    # dc/uom/sc now live in each model's HwMeta rows: dc=temperature, uom=°C, sc=measurement
+    assert '{40004,10,3,0,-500,500,3,0,"BT1 Outdoor","°C",5,3,1,-1,""}' in hdr
+    assert '{47041,1,0,1,0,4,3,0,"Comfort","",0,0,0,-1,""}' in hdr  # unitless -> zeros
 
 
 def test_catalog_header_without_pool_stays_zero():
@@ -57,4 +57,4 @@ def test_catalog_header_without_pool_stays_zero():
         {"register": "40004", "factor": 10, "size": "s16", "mode": "R",
          "titel": "BT1 Outdoor", "unit": "°C", "min": "-500", "max": "500"}]}
     hdr = generate_catalog_header(models, {})
-    assert "{40004,0,0,0}" in hdr
+    assert '{40004,10,3,0,-500,500,3,0,"BT1 Outdoor","°C",0,0,0,-1,""}' in hdr
