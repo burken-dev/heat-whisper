@@ -7,6 +7,9 @@
 #ifdef USE_API_NOISE
 #include "esphome/components/api/api_server.h"
 #endif
+#ifdef USE_LOGGER
+#include "esphome/components/logger/logger.h"
+#endif
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -191,6 +194,7 @@ void HeatWhisperComponent::revoke_control_grant() {
     writes_.pop_failed();
     write_status_.failed();
   }
+  publish_write_diagnostics_();
 }
 
 SecurityMode HeatWhisperComponent::security_mode() const {
@@ -242,6 +246,7 @@ bool HeatWhisperComponent::enable_control(const std::string &model, uint8_t prot
     writes_.pop_failed();
     write_status_.failed();
   }
+  publish_write_diagnostics_();
   return true;
 }
 
@@ -278,6 +283,24 @@ const char *HeatWhisperComponent::write_status_text() const {
 
 uint16_t HeatWhisperComponent::last_write_addr() const {
   return write_status_.addr();
+}
+
+void HeatWhisperComponent::publish_write_diagnostics_(bool force) {
+  WriteStatus st = write_status_.status();
+  uint16_t addr = write_status_.addr();
+  if (!force && write_diagnostics_published_ && st == published_write_status_ && addr == published_write_addr_) {
+    return;
+  }
+  bool first = !write_diagnostics_published_;
+  if (last_write_register_sensor_ != nullptr && (force || first || addr != published_write_addr_)) {
+    last_write_register_sensor_->publish_state((float) addr);
+  }
+  if (last_write_status_sensor_ != nullptr && (force || first || st != published_write_status_)) {
+    last_write_status_sensor_->publish_state(write_status_text());
+  }
+  published_write_status_ = st;
+  published_write_addr_ = addr;
+  write_diagnostics_published_ = true;
 }
 
 bool HeatWhisperComponent::register_write_allowed(uint16_t addr) const {
@@ -521,6 +544,7 @@ void HeatWhisperComponent::setup() {
   load_ota_alarm_flag_();
   fallback_entities_ = !model_known_;
   create_entities();  // unpinned setup immediately exposes conservative fallback sensors
+  publish_write_diagnostics_(true);
 }
 static std::string hw_hex(const uint8_t *d, size_t n) {
   char buf[8];
@@ -532,6 +556,18 @@ static std::string hw_hex(const uint8_t *d, size_t n) {
   if (n > 24) s += "...";
   return s;
 }
+static bool wire_debug_enabled_() {
+#if defined(USE_LOGGER) && defined(ESPHOME_LOG_HAS_DEBUG)
+  return esphome::logger::global_logger != nullptr &&
+         esphome::logger::global_logger->get_log_level("wire") >= ESPHOME_LOG_LEVEL_DEBUG;
+#elif defined(USE_LOGGER)
+  return false;
+#elif defined(ESPHOME_LOG_HAS_DEBUG)
+  return true;
+#else
+  return false;
+#endif
+}
 void HeatWhisperComponent::tx_(const uint8_t *d, size_t len) {
   if (flow_pin_ != nullptr) flow_pin_->digital_write(true);
   write_array(d, len);
@@ -540,11 +576,14 @@ void HeatWhisperComponent::tx_(const uint8_t *d, size_t len) {
     delayMicroseconds(1200);  // wait ~1.2ms at 9600 baud for shift register stop bit
     flow_pin_->digital_write(false);
   }
-  ESP_LOGD("wire", "TX: %s", hw_hex(d, len).c_str());
+  if (wire_debug_enabled_()) {
+    ESP_LOGD("wire", "TX: %s", hw_hex(d, len).c_str());
+  }
 }
 void HeatWhisperComponent::loop() {
   uint32_t loop_now = millis();
   write_status_.tick(loop_now);
+  publish_write_diagnostics_();
   if (picker_unlocked_ && (!api_provisioned() || (loop_now - picker_unlock_ms_) >= kPickerUnlockTimeoutMs)) {
     set_picker_unlocked(false);
     ESP_LOGW("heatwhisper", "Register picker auto-locked");
@@ -605,7 +644,9 @@ void HeatWhisperComponent::loop() {
                hw_hex(bad_frame.data(), bad_frame.size()).c_str(), calc, wire_crc);
       continue;
     }
-    ESP_LOGD("wire", "RX: %s", hw_hex(f.data(), f.size()).c_str());
+    if (wire_debug_enabled_()) {
+      ESP_LOGD("wire", "RX: %s", hw_hex(f.data(), f.size()).c_str());
+    }
     on_frame_(f.data(), f.size());
   }
   return;
@@ -701,6 +742,7 @@ void HeatWhisperComponent::poll_one_() {
         if (!writes_.empty()) writes_.pop_failed();  // drop failing write
         write_status_.begin(pending_addr_);
         write_status_.failed();
+        publish_write_diagnostics_();
       } else if (!polled_.empty()) {
         poll_idx_++;
       }
@@ -714,6 +756,7 @@ void HeatWhisperComponent::poll_one_() {
       write_status_.begin(w.addr, w.raw, w.dedupe);
       writes_.pop_failed();
       write_status_.failed();
+      publish_write_diagnostics_();
       retry_ = 0;
       ESP_LOGW("heatwhisper", "Dropping unauthorized write addr %u before Modbus transmission", w.addr);
       return;
@@ -737,6 +780,7 @@ void HeatWhisperComponent::poll_one_() {
       pending_ = true;
       tx_(o, 8);
       write_status_.sent(millis(), kWriteConfirmTimeoutMs);
+      publish_write_diagnostics_();
     } else {
       uint32_t u = (uint32_t) w.raw;
       uint16_t hi = wide ? (uint16_t)(u >> 16) : 0, lo = (uint16_t)(u & 0xFFFF), w0 = wide ? hi : lo;
@@ -753,6 +797,7 @@ void HeatWhisperComponent::poll_one_() {
       pending_ = true;
       tx_(o, n + 2);
       write_status_.sent(millis(), kWriteConfirmTimeoutMs);
+      publish_write_diagnostics_();
     }
     return;
   }
@@ -798,6 +843,7 @@ void HeatWhisperComponent::on_modbus_frame_(const uint8_t *f, size_t n) {
           write_status_.begin(pending_addr_);
           writes_.pop_failed();
           write_status_.failed();
+          publish_write_diagnostics_();
         }
       } else if (!polled_.empty()) {
         poll_idx_++;
@@ -844,6 +890,7 @@ void HeatWhisperComponent::on_modbus_frame_(const uint8_t *f, size_t n) {
     write_status_.begin(pending_addr_, write.raw, write.dedupe);
     write_status_.sent(now_ms, kWriteConfirmTimeoutMs);
     write_status_.accepted(now_ms, kWriteConfirmTimeoutMs);
+    publish_write_diagnostics_();
     writes_.pop_sent();
     pending_ = false;
     retry_ = 0;
@@ -852,9 +899,18 @@ void HeatWhisperComponent::on_modbus_frame_(const uint8_t *f, size_t n) {
 void HeatWhisperComponent::on_frame_(const uint8_t *f, uint8_t n) {
   if (f != nullptr && f[2] == kModbus40Addr) modbus40_seen_ = true;
   if (f[2] == kModbus40Addr && f[3] == 0x69 && f[4] == 0x00) {
-    if (!reads_.empty()) {
-      auto r = reads_.front(); reads_.pop();
-      reads_.push(r); tx_(r.data(), r.size());
+    if (priority_read_addr_ != 0) {
+      uint16_t addr = priority_read_addr_;
+      priority_read_addr_ = 0;
+      uint8_t o[6];
+      nibe::encode_poll(addr, o);
+      tx_(o, 6);
+    } else if (!polled_.empty()) {
+      uint16_t addr = polled_[poll_idx_ % polled_.size()];
+      poll_idx_ = (poll_idx_ + 1) % polled_.size();
+      uint8_t o[6];
+      nibe::encode_poll(addr, o);
+      tx_(o, 6);
     } else {
       uint8_t empty_poll[4] = {0xC0, 0x69, 0x00, 0xA9};
       tx_(empty_poll, 4);
@@ -867,6 +923,7 @@ void HeatWhisperComponent::on_frame_(const uint8_t *f, uint8_t n) {
         write_status_.begin(w.addr, w.raw, w.dedupe);
         writes_.pop_failed();
         write_status_.failed();
+        publish_write_diagnostics_();
         ESP_LOGW("heatwhisper", "Dropping unauthorized write addr %u before NIBE transmission", w.addr);
         send_ack_();
         return;
@@ -876,7 +933,9 @@ void HeatWhisperComponent::on_frame_(const uint8_t *f, uint8_t n) {
       uint8_t o[10];
       nibe::encode_write(w.addr, w.raw, o);
       tx_(o, 10);
+      priority_read_addr_ = w.addr;
       write_status_.sent(millis(), kWriteConfirmTimeoutMs);
+      publish_write_diagnostics_();
     } else send_ack_();
   } else if (f[3] == 0x68 || f[3] == 0x6A || f[3] == 0x62 || f[3] == 0x6D) {
     if (f[2] != kModbus40Addr) return;
@@ -930,21 +989,9 @@ void HeatWhisperComponent::set_poll_registers(const std::vector<uint16_t> &addrs
   for (uint16_t a : addrs) ensure_polled(a);
 }
 void HeatWhisperComponent::ensure_polled(uint16_t addr) {
-  bool known = false;
   for (uint16_t a : polled_)
-    if (a == addr) { known = true; break; }
-  if (!known) polled_.push_back(addr);
-  if (modbus_) return;
-  uint8_t lo = addr & 0xFF, hi = addr >> 8;
-  size_t laps = reads_.size();  // ponytail: queue has no iterators, rotate like on_frame_
-  while (laps-- > 0) {
-    auto q = reads_.front(); reads_.pop();
-    if (q.size() == 6 && q[3] == lo && q[4] == hi) { reads_.push(q); return; }
-    reads_.push(q);
-  }
-  uint8_t o[6];
-  nibe::encode_poll(addr, o);
-  reads_.emplace(o, o + 6);
+    if (a == addr) return;
+  polled_.push_back(addr);
 }
 void HeatWhisperComponent::on_value(uint16_t addr, float v) {
   const HwMeta *meta = meta_for(addr);
@@ -953,6 +1000,7 @@ void HeatWhisperComponent::on_value(uint16_t addr, float v) {
   if (addr == 45001) last_alarm_raw_ = raw;
   writes_.record_known(addr, raw);
   write_status_.confirmed(addr, raw);
+  publish_write_diagnostics_();
   for (auto *s : sensors_) {
     if (s->get_register() == addr) {
       bool was_unavailable = std::isnan(s->state);

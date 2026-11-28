@@ -15,9 +15,16 @@ def calc_crc(data: bytes) -> int:
     return c
 
 
-# C1: round-robin — mirror pop-front/push-back
+# C1: round-robin — zero-alloc index over polled_ + nibe::encode_poll + priority readback + guarded wire debug
 def test_poll_round_robin_cycles():
-    assert "reads_.push(" in CPP or "reads_.push(r)" in CPP  # C++ re-queues after pop
+    assert "reads_" not in HDR and "reads_" not in CPP
+    assert "priority_read_addr_" in HDR and "priority_read_addr_" in CPP
+    on_frame = CPP.split("void HeatWhisperComponent::on_frame_(", 1)[1].split("void HeatWhisperComponent::set_poll_registers(", 1)[0]
+    assert "nibe::encode_poll(" in on_frame
+    assert "polled_[poll_idx_" in on_frame
+    assert "wire_debug_enabled_()" in CPP
+    assert 'if (wire_debug_enabled_()) {\n    ESP_LOGD("wire", "TX:' in CPP
+    assert 'if (wire_debug_enabled_()) {\n      ESP_LOGD("wire", "RX:' in CPP
     q = deque([b"\x01", b"\x02"])
     out = []
     for _ in range(3):

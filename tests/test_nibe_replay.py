@@ -223,3 +223,133 @@ class UARTDevice {
         proc = subprocess.run([exe], capture_output=True, text=True)
         assert proc.returncode == 0, f"harness failed:\n{proc.stdout}\n{proc.stderr}"
         assert "nibe replay harness ok" in proc.stdout
+
+
+def test_post_write_priority_readback_replay():
+    harness = r"""
+#include "heatwhisper.cpp"
+#include <cassert>
+#include <cmath>
+#include <cstdio>
+#include <cstring>
+#include <vector>
+
+using namespace esphome;
+using namespace esphome::heatwhisper;
+
+struct TestHW : HeatWhisperComponent {
+  using HeatWhisperComponent::rx_;
+  using HeatWhisperComponent::writes_;
+};
+
+static std::vector<uint8_t> make_5c_frame(uint8_t cmd, const std::vector<uint8_t> &payload) {
+  std::vector<uint8_t> f = {0x5C, 0x00, 0x20, cmd, (uint8_t) payload.size()};
+  f.insert(f.end(), payload.begin(), payload.end());
+  f.push_back(nibe::calc_crc_5c(f.data()));
+  return f;
+}
+
+int main() {
+  ControlGrant g{};
+  g.version = kControlGrantVersion;
+  g.protocol = 0;
+  std::strncpy(g.confirmed_model, "F750", sizeof(g.confirmed_model) - 1);
+  global_preferences->make_preference<ControlGrant>(HW_GRANT_TYPE, true).save(&g);
+
+  TestHW hw;
+  hw.set_api_provisioned_for_test(true);
+  hw.set_model("F750");
+  hw.setup();
+  hw.set_poll_registers({40004, 40008, 40012});
+
+  // Bring bus healthy with a real 0x68 frame for 40004.
+  stub_rx_bytes = make_5c_frame(0x68, {0x44, 0x9C, 0x7D, 0x00});
+  stub_tx_bytes.clear();
+  hw.loop();
+  assert(hw.bus_healthy());
+
+  // Queue write 47011 = 5, send via 0x6B slot, then verify immediate 0x69 priority readback.
+  hw.queue_write(47011, 5);
+  assert(std::strcmp(hw.write_status_text(), "pending") == 0);
+
+  stub_rx_bytes = make_5c_frame(0x6B, {});
+  stub_tx_bytes.clear();
+  hw.loop();
+  uint8_t expected_write[10];
+  nibe::encode_write(47011, 5, expected_write);
+  assert(stub_tx_bytes == std::vector<uint8_t>(expected_write, expected_write + 10));
+  assert(std::strcmp(hw.write_status_text(), "sent") == 0);
+
+  // Next 0x69 slot must poll 47011 (priority) instead of 40004.
+  stub_rx_bytes = make_5c_frame(0x69, {});
+  stub_tx_bytes.clear();
+  hw.loop();
+  uint8_t expected_prio_poll[6];
+  nibe::encode_poll(47011, expected_prio_poll);
+  assert(stub_tx_bytes == std::vector<uint8_t>(expected_prio_poll, expected_prio_poll + 6));
+
+  // Pump answers with 47011 = 5 (raw 5, addr 47011 = 0xB7A3 LE).
+  stub_rx_bytes = make_5c_frame(0x68, {0xA3, 0xB7, 0x05, 0x00});
+  stub_tx_bytes.clear();
+  hw.loop();
+  assert(std::strcmp(hw.write_status_text(), "confirmed") == 0);
+
+  // Subsequent 0x69 resumes normal round-robin starting at 40004.
+  stub_rx_bytes = make_5c_frame(0x69, {});
+  stub_tx_bytes.clear();
+  hw.loop();
+  uint8_t expected_rr_poll[6];
+  nibe::encode_poll(40004, expected_rr_poll);
+  assert(stub_tx_bytes == std::vector<uint8_t>(expected_rr_poll, expected_rr_poll + 6));
+
+  printf("priority readback replay ok\n");
+  return 0;
+}
+"""
+    stubs = dict(CONTROL_STUBS)
+    stubs["esphome/components/uart/uart.h"] = """\
+#pragma once
+#include <cstddef>
+#include <cstdint>
+#include <vector>
+#include "esphome/core/hal.h"
+namespace esphome {
+inline std::vector<uint8_t> stub_rx_bytes;
+inline std::vector<uint8_t> stub_tx_bytes;
+namespace uart {
+class UARTDevice {
+ public:
+  virtual ~UARTDevice() = default;
+  void write_array(const uint8_t *data, size_t len) {
+    stub_tx_bytes.insert(stub_tx_bytes.end(), data, data + len);
+  }
+  void flush() {}
+  int available() { return stub_rx_bytes.empty() ? 0 : (int) stub_rx_bytes.size(); }
+  bool read_byte(uint8_t *b) {
+    if (stub_rx_bytes.empty()) return false;
+    *b = stub_rx_bytes.front();
+    stub_rx_bytes.erase(stub_rx_bytes.begin());
+    return true;
+  }
+};
+}  // namespace uart
+}  // namespace esphome
+"""
+    with tempfile.TemporaryDirectory() as td:
+        for rel, content in stubs.items():
+            path = os.path.join(td, rel)
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, "w") as fh:
+                fh.write(content)
+        src = os.path.join(td, "harness.cpp")
+        exe = os.path.join(td, "harness")
+        with open(src, "w") as fh:
+            fh.write(harness)
+        proc = subprocess.run(
+            ["g++", "-std=c++17", "-Wall", "-Werror", "-DUSE_NETWORK", src, "-o", exe,
+             f"-I{td}", f"-I{COMP}"],
+            capture_output=True, text=True)
+        assert proc.returncode == 0, f"compile failed:\n{proc.stderr}"
+        proc = subprocess.run([exe], capture_output=True, text=True)
+        assert proc.returncode == 0, f"harness failed:\n{proc.stdout}\n{proc.stderr}"
+        assert "priority readback replay ok" in proc.stdout

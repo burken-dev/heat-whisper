@@ -28,3 +28,10 @@ All notable changes to HeatWhisper are documented in this file.
 - Deterministic register-map validator (`scripts/validate_register_maps.py`) and provenance ledger (`components/heatwhisper/models/PROVENANCE.md`).
 - Pure NIBE framing/decode helpers extracted into `components/heatwhisper/nibe.h` with synthetic fixture replay tests and physical hardware-in-loop checklist (`docs/testing/hardware-in-loop.md`).
 - Pinned Home Assistant entity contracts for EffektGuard, EnergyWizard, and EMHASS (`docs/integrations/`), plus compatibility matrix (`docs/nibe-compatibility.md`), `CONTRIBUTING.md`, `SECURITY.md`, and issue/PR templates.
+
+### Performance & Runtime Efficiency
+
+- Eliminated per-frame RS485 `hw_hex()` heap allocations at default `INFO` log level by guarding `ESP_LOGD("wire", ...)` behind the active logger level for `"wire"`.
+- Replaced `std::queue<std::vector<uint8_t>> reads_` copy-pop-push rotation with zero-allocation round-robin polling over `polled_` using a 6-byte stack frame encoded via `nibe::encode_poll()`.
+- Added `priority_read_addr_` post-write readback scheduling so the next NIBE `0x69` slot immediately polls the just-written register without disturbing the round-robin cursor.
+- Switched `HeatWhisper Last Write Register` and `HeatWhisper Last Write Status` to event-driven updates (`update_interval: never` in `packages/base.yaml`), eliminating 1 Hz idle template polling.

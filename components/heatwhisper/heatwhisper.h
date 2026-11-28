@@ -4,6 +4,7 @@
 #include "esphome/core/log.h"
 #include "esphome/components/uart/uart.h"
 #include "esphome/components/sensor/sensor.h"
+#include "esphome/components/text_sensor/text_sensor.h"
 #include "esphome/components/number/number.h"
 #include "esphome/components/select/select.h"
 #include "esphome/components/switch/switch.h"
@@ -18,7 +19,6 @@
 #include "write_queue.h"
 #include "write_status.h"
 #include <atomic>
-#include <queue>
 #include <deque>
 #include <string>
 #include <vector>
@@ -124,6 +124,8 @@ class HeatWhisperComponent : public esphome::Component, public esphome::uart::UA
   void set_modbus_address(uint8_t a) { modbus_addr_ = a; }
   void set_model(const std::string &m) { model_ = m; }
   void set_flow_control_pin(esphome::GPIOPin *p) { flow_pin_ = p; }
+  void set_last_write_register_sensor(esphome::sensor::Sensor *s) { last_write_register_sensor_ = s; }
+  void set_last_write_status_sensor(esphome::text_sensor::TextSensor *s) { last_write_status_sensor_ = s; }
   void setup() override;
   void set_poll_registers(const std::vector<uint16_t> &addrs);
   void ensure_polled(uint16_t addr);
@@ -131,12 +133,14 @@ class HeatWhisperComponent : public esphome::Component, public esphome::uart::UA
     if (model_reboot_required_) {
       write_status_.begin(addr, raw, dedupe);
       write_status_.failed();
+      publish_write_diagnostics_();
       ESP_LOGW("heatwhisper", "Dropping write addr %u: model changed, reboot required", addr);
       return;
     }
     if (!register_write_allowed(addr)) {
       write_status_.begin(addr, raw, dedupe);
       write_status_.failed();
+      publish_write_diagnostics_();
       ESP_LOGW("heatwhisper", "Dropping write addr %u: control/model/bus policy rejected it", addr);
       return;
     }
@@ -158,6 +162,7 @@ class HeatWhisperComponent : public esphome::Component, public esphome::uart::UA
     } else if (res == QueueResult::COALESCED) {
       ESP_LOGD("heatwhisper", "Coalesced pending write addr %u -> %d", addr, (int) raw);
     }
+    publish_write_diagnostics_();
   }
   void add_sensor(HeatWhisperSensor *s) { sensors_.push_back(s); ensure_polled(s->get_register()); }
   void add_number(HeatWhisperNumber *n) { numbers_.push_back(n); ensure_polled(n->get_register()); }
@@ -232,6 +237,7 @@ class HeatWhisperComponent : public esphome::Component, public esphome::uart::UA
   uint8_t retry_{0};
   std::vector<uint16_t> polled_;
   size_t poll_idx_{0};
+  uint16_t priority_read_addr_{0};
   uint16_t pending_addr_{0};
   uint8_t pending_fc_{0};
   uint8_t pending_cnt_{0};
@@ -259,6 +265,7 @@ class HeatWhisperComponent : public esphome::Component, public esphome::uart::UA
   void load_ota_alarm_flag_();
   bool consume_ota_alarm_flag_();
   void maybe_reset_ota_alarm_();
+  void publish_write_diagnostics_(bool force = false);
   bool ota_alarm_reset_pending_{false};
   int32_t last_alarm_raw_{-1};
   bool pending_model_reboot_{false};
@@ -270,7 +277,11 @@ class HeatWhisperComponent : public esphome::Component, public esphome::uart::UA
   std::deque<uint8_t> mrx_;
   WriteQueue writes_;
   WriteStatusTracker write_status_;
-  std::queue<std::vector<uint8_t>> reads_;
+  esphome::sensor::Sensor *last_write_register_sensor_{nullptr};
+  esphome::text_sensor::TextSensor *last_write_status_sensor_{nullptr};
+  WriteStatus published_write_status_{WriteStatus::NONE};
+  uint16_t published_write_addr_{0};
+  bool write_diagnostics_published_{false};
   std::vector<HeatWhisperSensor *> sensors_;
   std::vector<HeatWhisperNumber *> numbers_;
   std::vector<HeatWhisperSelect *> selects_;

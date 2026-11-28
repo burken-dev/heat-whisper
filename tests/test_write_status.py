@@ -226,7 +226,10 @@ struct TestHW : HeatWhisperComponent {
   using HeatWhisperComponent::pending_;
   using HeatWhisperComponent::pending_addr_;
   using HeatWhisperComponent::pending_fc_;
+  using HeatWhisperComponent::poll_idx_;
   using HeatWhisperComponent::poll_one_;
+  using HeatWhisperComponent::polled_;
+  using HeatWhisperComponent::priority_read_addr_;
   using HeatWhisperComponent::record_bus_success_;
   using HeatWhisperComponent::retry_;
   using HeatWhisperComponent::writes_;
@@ -415,6 +418,104 @@ int main() {
     assert(sw.publish_count == 1 && sw.state);
   }
 
+  // Zero-alloc NIBE 0x69 round-robin over polled_, empty-poll fallback, and post-write priority_read_addr_.
+  {
+    TestHW hw;
+    enable_control(hw, false);
+    std::vector<uint8_t> poll_slot = {0x5C, 0x00, 0x20, 0x69, 0x00, 0x00};
+    poll_slot.back() = nibe::calc_crc_5c(poll_slot.data());
+
+    // Empty polled_ emits the 4-byte empty poll frame.
+    stub_tx_bytes.clear();
+    hw.on_frame_(poll_slot.data(), (uint8_t)poll_slot.size());
+    assert((stub_tx_bytes == std::vector<uint8_t>{0xC0, 0x69, 0x00, 0xA9}));
+
+    // With polled_ populated, 0x69 cycles round-robin without altering polled_.
+    hw.set_poll_registers({40004, 40008, 40004});
+    assert(hw.polled_.size() == 2);
+    uint8_t p1[6], p2[6], p3[6];
+    nibe::encode_poll(40004, p1);
+    nibe::encode_poll(40008, p2);
+    nibe::encode_poll(47011, p3);
+
+    stub_tx_bytes.clear();
+    hw.on_frame_(poll_slot.data(), (uint8_t)poll_slot.size());
+    assert(stub_tx_bytes == std::vector<uint8_t>(p1, p1 + 6));
+    assert(hw.poll_idx_ == 1);
+
+    // A 0x6B write sets priority_read_addr_, so the next 0x69 polls 47011 without advancing poll_idx_.
+    hw.queue_write(47011, 5);
+    send_nibe_write(hw);
+    assert(hw.priority_read_addr_ == 47011);
+
+    stub_tx_bytes.clear();
+    hw.on_frame_(poll_slot.data(), (uint8_t)poll_slot.size());
+    assert(stub_tx_bytes == std::vector<uint8_t>(p3, p3 + 6));
+    assert(hw.priority_read_addr_ == 0);
+    assert(hw.poll_idx_ == 1);
+
+    // Subsequent 0x69 resumes normal round-robin at index 1 (40008), then wraps to 40004.
+    stub_tx_bytes.clear();
+    hw.on_frame_(poll_slot.data(), (uint8_t)poll_slot.size());
+    assert(stub_tx_bytes == std::vector<uint8_t>(p2, p2 + 6));
+    assert(hw.poll_idx_ == 0);
+  }
+
+  // Event-driven Last Write Register & Status diagnostic sensors publish on change only.
+  {
+    TestHW hw;
+    esphome::sensor::Sensor reg_sen;
+    esphome::text_sensor::TextSensor status_sen;
+    hw.set_last_write_register_sensor(&reg_sen);
+    hw.set_last_write_status_sensor(&status_sen);
+    hw.set_api_provisioned_for_test(true);
+    hw.set_model("F750");
+    hw.setup();
+    assert(reg_sen.publish_count == 1 && reg_sen.state == 0.0f);
+    assert(status_sen.publish_count == 1 && status_sen.state == "none");
+
+    // Idle loop ticks must not re-publish unchanged diagnostics.
+    hw.loop();
+    hw.loop();
+    assert(reg_sen.publish_count == 1);
+    assert(status_sen.publish_count == 1);
+
+    hw.grant_ = ControlGrant{};
+    hw.grant_.version = kControlGrantVersion;
+    hw.grant_.protocol = 0;
+    std::strncpy(hw.grant_.confirmed_model, "F750", sizeof(hw.grant_.confirmed_model) - 1);
+    hw.grant_present_ = true;
+    hw.record_bus_success_();
+
+    hw.queue_write(47011, 5);
+    assert(reg_sen.publish_count == 2 && reg_sen.state == 47011.0f);
+    assert(status_sen.publish_count == 2 && status_sen.state == "pending");
+
+    // Same-register coalesced write updates neither addr nor status text, so no redundant publish.
+    hw.queue_write(47011, 6);
+    assert(reg_sen.publish_count == 2);
+    assert(status_sen.publish_count == 2);
+
+    send_nibe_write(hw);
+    assert(reg_sen.publish_count == 2);
+    assert(status_sen.publish_count == 3 && status_sen.state == "sent");
+
+    hw.on_value(47011, 6.0f);
+    assert(reg_sen.publish_count == 2);
+    assert(status_sen.publish_count == 4 && status_sen.state == "confirmed");
+
+    // Timeout failure pushes "failed" immediately from loop().
+    hw.queue_write(47041, 1);
+    assert(reg_sen.publish_count == 3 && reg_sen.state == 47041.0f);
+    assert(status_sen.publish_count == 5 && status_sen.state == "pending");
+    send_nibe_write(hw);
+    assert(status_sen.publish_count == 6 && status_sen.state == "sent");
+    stub_millis += kWriteConfirmTimeoutMs;
+    hw.loop();
+    assert(reg_sen.publish_count == 3);
+    assert(status_sen.publish_count == 7 && status_sen.state == "failed");
+  }
+
   printf("write status component harness ok\n");
   return 0;
 }
@@ -460,13 +561,100 @@ def test_component_write_lifecycle_and_readback_only_controls():
 def test_ha_write_diagnostics_expose_status_and_register():
     with open(os.path.join(REPO, "packages", "base.yaml")) as fh:
         config = yaml.safe_load(fh)
+    assert config["heatwhisper"]["last_write_register_id"] == "heatwhisper_last_write_register"
+    assert config["heatwhisper"]["last_write_status_id"] == "heatwhisper_last_write_status"
     status = next(item for item in config["text_sensor"]
                   if item.get("id") == "heatwhisper_last_write_status")
     register = next(item for item in config["sensor"]
                     if item.get("id") == "heatwhisper_last_write_register")
     assert status["platform"] == "template"
     assert status["lambda"] == "return id(heatwhisper_bridge).write_status_text();"
+    assert status["update_interval"] == "never"
     assert register["platform"] == "template"
     assert register["lambda"] == "return id(heatwhisper_bridge).last_write_addr();"
+    assert register["update_interval"] == "never"
     for entity in (status, register):
         assert entity["entity_category"] == "diagnostic"
+
+
+def test_wire_debug_guard_skips_logging_at_info():
+    log_h = r"""
+#pragma once
+#include <cstdint>
+#include <string>
+#include <vector>
+#define ESPHOME_LOG_LEVEL_NONE 0
+#define ESPHOME_LOG_LEVEL_ERROR 1
+#define ESPHOME_LOG_LEVEL_WARN 2
+#define ESPHOME_LOG_LEVEL_INFO 3
+#define ESPHOME_LOG_LEVEL_DEBUG 5
+#define ESPHOME_LOG_HAS_DEBUG
+namespace esphome {
+inline std::vector<std::string> stub_wire_debug_logs;
+template <typename... Args>
+inline void stub_log(Args &&...args) { ((void) args, ...); }
+inline void stub_record_debug(const char *tag, const char *fmt, const char *arg) {
+  (void) fmt;
+  if (std::string(tag) == "wire") stub_wire_debug_logs.emplace_back(arg);
+}
+template <typename... Args>
+inline void stub_record_debug(const char *, Args &&...args) { ((void) args, ...); }
+}  // namespace esphome
+#define ESP_LOGI(tag, ...) ::esphome::stub_log(__VA_ARGS__)
+#define ESP_LOGW(tag, ...) ::esphome::stub_log(__VA_ARGS__)
+#define ESP_LOGD(tag, ...) ::esphome::stub_record_debug(tag, __VA_ARGS__)
+#define ESP_LOGE(tag, ...) ::esphome::stub_log(__VA_ARGS__)
+#define ESP_LOGV(tag, ...) ::esphome::stub_log(__VA_ARGS__)
+"""
+    logger_h = r"""
+#pragma once
+#include <cstdint>
+namespace esphome {
+namespace logger {
+class Logger {
+ public:
+  uint8_t level{3};
+  uint8_t get_log_level(const char *) const { return level; }
+};
+inline Logger stub_logger_instance;
+inline Logger *global_logger = &stub_logger_instance;
+}  // namespace logger
+}  // namespace esphome
+"""
+    harness = r"""
+#define USE_LOGGER
+#include "heatwhisper.cpp"
+#include <cassert>
+#include <cstdio>
+
+using namespace esphome;
+using namespace esphome::heatwhisper;
+
+struct TestHW : HeatWhisperComponent {
+  using HeatWhisperComponent::tx_;
+};
+
+int main() {
+  TestHW hw;
+  uint8_t ack = 0x06;
+  logger::global_logger->level = ESPHOME_LOG_LEVEL_INFO;
+  stub_wire_debug_logs.clear();
+  hw.tx_(&ack, 1);
+  assert(stub_wire_debug_logs.empty());
+
+  logger::global_logger->level = ESPHOME_LOG_LEVEL_DEBUG;
+  hw.tx_(&ack, 1);
+  assert(stub_wire_debug_logs.size() == 1);
+  printf("wire debug guard ok\n");
+  return 0;
+}
+"""
+    stubs = dict(BASE_STUBS)
+    stubs["esphome/core/log.h"] = log_h
+    stubs["esphome/components/logger/logger.h"] = logger_h
+    stubs["esphome/core/helpers.h"] = HELPERS_STUB
+    stubs["esphome/components/number/number.h"] = NUMBER_STUB
+    stubs["esphome/components/select/select.h"] = SELECT_STUB
+    stubs["esphome/components/switch/switch.h"] = SWITCH_STUB
+    stubs["esphome/components/uart/uart.h"] = UART_STUB
+    _compile_and_run(harness, stubs, "wire_debug_guard")
