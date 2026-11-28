@@ -50,7 +50,7 @@ Auto-detected from the pump's announcement frame — no model setting needed. If
 | F exhaust-air | F370, F470, F730, F750 |
 | Indoor modules | VVM225, VVM310, VVM320, VVM325, VVM500 |
 
-The default firmware catalog compiles exactly the 15 models in the table above and offers those same 15 models in the runtime picker. The other 13 JSON maps remain in `components/heatwhisper/models/` as reference-only data and are not compiled into P0 firmware.
+The default firmware catalog compiles **NIBE F/VVM stable** only (exactly the 15 models in the table above) and offers those same 15 models in the runtime picker. All other brands/models (including `SMO40`, `VVMS320`, `S1255`, `Thermia_Genesis`, `Lambda_EUL`, `Daikin_Altherma3`, `Mitsubishi_Ecodan`, `Dimplex_WPM`, etc.) and Modbus-RTU are experimental and require `experimental_models: true`.
 
 ## What you need
 Prerequisites
@@ -204,20 +204,26 @@ MQTT (off by default — uncomment block at bottom of `packages/base.yaml`): eac
 
 Write status progresses through `pending`, `sent`, `accepted` (protocol acknowledgement where available), `confirmed`, or `failed`. `CONFIRMED` means a later readback arrived from the same register. It is not proof that the requested raw value was applied: the pump may clamp, reject, or revert a value, and the readback may differ. A sent frame or Modbus acknowledgement alone is not physical-state confirmation.
 
-## Modbus-RTU (advanced: NIBE MODBUS40)
+## Modbus-RTU and experimental models (`experimental_models: true`)
 
-Default is NIBE slave with autodetect — most users stop here. Picker-based mode changes require a known active model. For a fresh or unknown MODBUS40 install, set `protocol` and `model` in YAML and flash; the picker cannot bootstrap an unknown model. Once a known model is active, the picker can switch between supported NIBE and Modbus-RTU transports and reboot without recompiling:
+Default is NIBE slave with autodetect — most users stop here. Modbus-RTU and non-NIBE/experimental models (`SMO40`, `VVMS320`, `Lambda_EUL`, `Thermia_Genesis`, `Daikin_Altherma3`, `Mitsubishi_Ecodan`, `Dimplex_WPM`, etc.) are disabled in default builds and require opting in via YAML:
 
 ```yaml
 heatwhisper:
+  experimental_models: true
   protocol: modbus_rtu
   model: F750        # required in modbus mode
   modbus_address: 1  # peer address
 ```
 
-Nibe MODBUS40 wiring: MODBUS40 accessory X2 terminals → RS485 A/B transceiver, 9600 8N1; enable MODBUS40 in the pump installer menu. Writes to MODBUS40 models use FC16 only, never FC06 (enforced from `transports.json` `write_fc`). The picker (`/heatwhisper/registers`) tags each model with `"proto": "nibe"|"modbus"` and, in modbus mode, lists the configured model's registers.
+Picker-based mode changes require a known active model. For a fresh or unknown MODBUS40 install, set `protocol` and `model` in YAML and flash (plus `experimental_models: true`); the picker cannot bootstrap an unknown model. Once a known model is active and `experimental_models: true` is compiled in, the picker can switch between supported NIBE and Modbus-RTU transports and reboot without recompiling.
 
-Non-NIBE maps such as Lambda, Thermia, Daikin, Mitsubishi, and Dimplex remain reference-only in P0. They are not compiled into the default firmware and do not appear in the runtime picker.
+**Experimental Modbus-RTU caveats:**
+- **Static YAML `uart:` settings:** `transports.json` baud/parity metadata is not applied dynamically; configure matching `baud_rate`, `parity`, and `flow_control_pin` in your board YAML.
+- **`FC01` / `FC02` skipped:** coil (`FC01`) and discrete-input (`FC02`) reads (for example in `Thermia_Genesis`) are logged and skipped rather than coerced into `FC03`.
+- **Single-register `FC16` writes only:** multi-register block writes (for example `Lambda_EUL` `3006–3009`) are not implemented.
+
+Nibe MODBUS40 wiring: MODBUS40 accessory X2 terminals → RS485 A/B transceiver, 9600 8N1; enable MODBUS40 in the pump installer menu. Writes to MODBUS40 models use single-register FC16 only, never FC06 (enforced from `transports.json` `write_fc`). The picker (`/heatwhisper/registers`) tags each model with `"proto": "nibe"|"modbus"` and, in modbus mode, lists the configured model's registers.
 
 ## Build / test / release
 

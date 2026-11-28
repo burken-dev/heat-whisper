@@ -33,11 +33,16 @@ bool HeatWhisperComponent::activate_model_(const std::string &model) {
   return false;
 }
 const HwMeta *HeatWhisperComponent::meta_for(uint16_t addr) const {
-  const HwMeta *rows = active_model_ != nullptr ? active_model_->meta : HW_FALLBACK_META;
-  uint16_t n = active_model_ != nullptr ? active_model_->meta_n : HW_FALLBACK_META_N;
-  auto it = std::lower_bound(rows, rows + n, addr,
+  if (active_model_ != nullptr) {
+    const uint16_t *idxs = active_model_->meta_idx;
+    uint16_t n = active_model_->meta_n;
+    auto it = std::lower_bound(idxs, idxs + n, addr,
+                               [](uint16_t idx, uint16_t a) { return HW_META_POOL[idx].addr < a; });
+    return (it != idxs + n && HW_META_POOL[*it].addr == addr) ? &HW_META_POOL[*it] : nullptr;
+  }
+  auto it = std::lower_bound(HW_FALLBACK_META, HW_FALLBACK_META + HW_FALLBACK_META_N, addr,
                              [](const HwMeta &m, uint16_t a) { return m.addr < a; });
-  return (it != rows + n && it->addr == addr) ? it : nullptr;
+  return (it != HW_FALLBACK_META + HW_FALLBACK_META_N && it->addr == addr) ? it : nullptr;
 }
 bool HeatWhisperComponent::load_selection(HeatWhisperSelection *out) {
   if (out == nullptr) return false;
@@ -270,6 +275,7 @@ uint16_t HeatWhisperComponent::last_write_addr() const {
 
 bool HeatWhisperComponent::register_write_allowed(uint16_t addr) const {
   if (model_reboot_required_) return false;
+  if (!model_is_stable() && !experimental_models_) return false;
   if (!nibe::is_writable(addr)) return false;
   const HwMeta *meta = meta_for(addr);
   if (meta == nullptr) return false;
@@ -689,9 +695,23 @@ void HeatWhisperComponent::poll_one_() {
     return;
   }
   if (polled_.empty()) return;
-  uint16_t addr = polled_[poll_idx_ % polled_.size()];
-  const HwMeta *reg = meta_for(addr);
-  uint8_t fc = (reg != nullptr && reg->fc == 4) ? 4 : 3;  // ponytail: FC01/02 read as FC03 until needed
+  // Note: write_fc_for_model_() / FC16 handles single-register writes only (no multi-register block writes).
+  uint16_t addr = 0;
+  const HwMeta *reg = nullptr;
+  bool found = false;
+  for (size_t tried = 0; tried < polled_.size(); tried++) {
+    addr = polled_[poll_idx_ % polled_.size()];
+    reg = meta_for(addr);
+    if (reg != nullptr && (reg->fc == 1 || reg->fc == 2)) {
+      ESP_LOGW("heatwhisper", "Skipping unsupported Modbus FC%02u read for register %u", reg->fc, addr);
+      poll_idx_++;
+      continue;
+    }
+    found = true;
+    break;
+  }
+  if (!found) return;
+  uint8_t fc = (reg != nullptr && reg->fc == 4) ? 4 : 3;
   uint8_t cnt = (reg != nullptr && (reg->size == HW_U32 || reg->size == HW_S32)) ? 2 : 1;
   uint16_t wire = addr - 1;
   uint8_t o[8] = {modbus_addr_, fc, (uint8_t)(wire >> 8), (uint8_t) wire, 0, cnt, 0, 0};
@@ -1186,7 +1206,6 @@ std::string HeatWhisperPickerHandler::list_json_() const {
   // Active model's rows (fallback while unknown); member meta_for keeps the
   // picker and create_entities on the same metadata.
   const HwModel *am = this->parent_->active_model();
-  const HwMeta *rows = am != nullptr ? am->meta : HW_FALLBACK_META;
   uint16_t n = am != nullptr ? am->meta_n : HW_FALLBACK_META_N;
   bool have_model = this->parent_->model_known();
   const char *model = am != nullptr ? am->name : "";  // frozen active model after a mismatch
@@ -1210,7 +1229,7 @@ std::string HeatWhisperPickerHandler::list_json_() const {
   bool first = true;
   char num[8];
   for (uint16_t i = 0; i < n; i++) {
-    uint16_t addr = rows[i].addr;
+    uint16_t addr = am != nullptr ? HW_META_POOL[am->meta_idx[i]].addr : HW_FALLBACK_META[i].addr;
     const HwMeta *meta = this->parent_->meta_for(addr);
     if (meta == nullptr) continue;
     const char *title = base_name_for(addr);  // HA-identical display names (Task 3 override table)
@@ -1256,11 +1275,14 @@ std::string HeatWhisperPickerHandler::list_json_() const {
   o += "],\"proto\":\"";
   o += this->parent_->is_modbus() ? "modbus" : "nibe";
   o += "\",\"models\":[";
+  bool first_model = true;
   for (uint8_t m = 0; m < HW_MODELS_N; m++) {
+    if (!HW_MODELS[m].stable && !this->parent_->experimental_models()) continue;
     bool modbus_capable = false;
     for (uint8_t t = 0; t < HW_TRANSPORTS_N; t++)
       if (HW_TRANSPORTS[t].model_idx == m) { modbus_capable = true; break; }
-    if (m) o += ',';
+    if (!first_model) o += ',';
+    first_model = false;
     o += "{\"m\":\"";
     picker_esc_(o, HW_MODELS[m].name);
     o += "\",\"proto\":\"";
@@ -1287,13 +1309,16 @@ std::string HeatWhisperPickerHandler::list_json_() const {
   for (uint8_t t = 0; t < HW_TRANSPORTS_N; t++) {
     uint8_t mi = HW_TRANSPORTS[t].model_idx;
     if (mi >= HW_MODELS_N) continue;
+    if (!HW_MODELS[mi].stable && !this->parent_->experimental_models()) continue;
     if (!mfirst) o += ',';
     mfirst = false;
     o += '"';
     picker_esc_(o, HW_MODELS[mi].name);
     o += '"';
   }
-  o += "],\"security_mode\":\"";
+  o += "],\"experimental_models\":";
+  o += this->parent_->experimental_models() ? '1' : '0';
+  o += ",\"security_mode\":\"";
   o += this->parent_->security_mode_text();
   o += "\",\"picker_unlocked\":";
   o += this->parent_->picker_unlocked() ? '1' : '0';
@@ -1416,6 +1441,14 @@ void HeatWhisperPickerHandler::handle_mode_save_(AsyncWebServerRequest *request)
   std::string mode = request->hasArg("mode") ? request->arg("mode").c_str() : std::string();
   std::string model = request->hasArg("model") ? request->arg("model").c_str() : std::string();
   if (mode == "nibe") {
+    if (!model.empty()) {
+      for (uint8_t i = 0; i < HW_MODELS_N; i++) {
+        if (model == HW_MODELS[i].name && !HW_MODELS[i].stable && !this->parent_->experimental_models()) {
+          request->send(403, "text/plain", "experimental model requires experimental_models: true");
+          return;
+        }
+      }
+    }
     const char *m = model.empty() ? "" : model.c_str();
     if (!this->parent_->save_mode(0, m)) {
       request->send(500, "text/plain", "save failed");
@@ -1426,6 +1459,10 @@ void HeatWhisperPickerHandler::handle_mode_save_(AsyncWebServerRequest *request)
     request->send(200, "text/plain", "saved,reboot");
     return;
   }
+  if (!this->parent_->experimental_models()) {
+    request->send(403, "text/plain", "modbus_rtu is experimental; set experimental_models: true in YAML");
+    return;
+  }
   if (mode != "modbus" || model.empty() || model.size() >= 24) {
     request->send(400, "text/plain", "need mode=nibe|modbus and a modbus model");
     return;
@@ -1433,6 +1470,7 @@ void HeatWhisperPickerHandler::handle_mode_save_(AsyncWebServerRequest *request)
   bool ok = false;  // must be a transports entry, not just any catalog model
   for (uint8_t i = 0; i < HW_MODELS_N && !ok; i++) {
     if (model != HW_MODELS[i].name) continue;
+    if (!HW_MODELS[i].stable && !this->parent_->experimental_models()) continue;
     for (uint8_t t = 0; t < HW_TRANSPORTS_N; t++)
       if (HW_TRANSPORTS[t].model_idx == i) { ok = true; break; }
   }

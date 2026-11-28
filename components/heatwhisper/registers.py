@@ -1,12 +1,13 @@
 # components/heatwhisper/registers.py
 SIZE_CODES = {"u8": 0, "s8": 1, "u16": 2, "s16": 3, "u32": 4, "s32": 5}
 MAX_SELECTION = 50
-# Default firmware catalog scope. Other vendored JSON maps remain reference-only.
+# Default firmware catalog scope (verified NIBE F/VVM stable set). Other vendored JSON maps remain experimental/opt-in.
 CATALOG_MODELS = (
     "F1145", "F1155", "F1245", "F1255", "F1345", "F1355",
     "F370", "F470", "F730", "F750",
     "VVM225", "VVM310", "VVM320", "VVM325", "VVM500",
 )
+NIBE_STABLE_MODELS = CATALOG_MODELS
 DEFAULT_SENSORS = [40004, 40008, 40012, 40013, 40014, 40033,
                    43009, 43084, 43086, 45001]
 DEFAULT_ENABLED = sorted(DEFAULT_SENSORS + [43005, 47011, 47041, 47370,
@@ -207,7 +208,7 @@ def generate_catalog_header(models, hints, transports=None, str_idx=None):
     # (1-based, 0 = unset); None keeps every row zero = today's behavior.
     lines = ["#pragma once", '#include <stdint.h>',
              "struct HwMeta { uint16_t addr; int16_t factor; uint8_t size; uint8_t rw; int32_t min; int32_t max; uint8_t fc; uint8_t wo; uint16_t title_idx; uint16_t unit_idx; uint8_t dc; uint8_t uom; uint8_t sc; int8_t hint_kind; uint16_t opts_idx; };",
-             "struct HwModel { const char *name; const HwMeta *meta; uint16_t meta_n; };",
+             "struct HwModel { const char *name; const uint16_t *meta_idx; uint16_t meta_n; uint8_t stable; };",
              "struct HwTransport { uint8_t model_idx; uint32_t baud; uint8_t parity; uint8_t addr; uint8_t write_fc; };"]
     model_rows = []
     all_rows = []
@@ -227,17 +228,31 @@ def generate_catalog_header(models, hints, transports=None, str_idx=None):
         f[3] = TIER_RO
         f[13], f[14] = -1, ""
         frows.append(tuple(f))
-    all_rows.extend(frows)
-    strings = [""] + sorted({s for f in all_rows for s in (f[8], f[9], f[14]) if s})
+    strings = [""] + sorted({s for f in (all_rows + frows) for s in (f[8], f[9], f[14]) if s})
     pool_idx = {s: i for i, s in enumerate(strings)}
     lines.append("static const char * const HW_STRINGS[] = {" +
                  ",".join(f'"{_esc(s)}"' for s in strings) + "};")
     lines.append(f"static const uint16_t HW_STRINGS_N = {len(strings)};")
+    # Deduplicate identical HwMeta rows across models into HW_META_POOL[] so
+    # experimental 28-model builds fit flash without merging model scopes.
+    meta_pool = []
+    meta_pool_idx = {}
+    for _, rows in model_rows:
+        for f in rows:
+            if f not in meta_pool_idx:
+                meta_pool_idx[f] = len(meta_pool)
+                meta_pool.append(f)
+    lines.append("static const HwMeta HW_META_POOL[] = {" +
+                 ",".join(_fmt_meta(f, pool_idx) for f in meta_pool) + "};")
+    lines.append(f"static const uint16_t HW_META_POOL_N = {len(meta_pool)};")
     mrows = []
+    stable_set = set(NIBE_STABLE_MODELS)
     for m, rows in model_rows:
         want = normalize_model(m)
-        lines.append(f"static const HwMeta HW_MODEL_{want}[] = {{{','.join(_fmt_meta(f, pool_idx) for f in rows)}}};")
-        mrows.append(f'{{"{m}",HW_MODEL_{want},{len(rows)}}}')
+        idxs = ",".join(str(meta_pool_idx[f]) for f in rows)
+        stable = 1 if m in stable_set else 0
+        lines.append(f"static const uint16_t HW_MODEL_{want}[] = {{{idxs}}};")
+        mrows.append(f'{{"{m}",HW_MODEL_{want},{len(rows)},{stable}}}')
     lines.append(f"static const HwModel HW_MODELS[] = {{{','.join(mrows)}}};")
     lines.append(f"static const uint8_t HW_MODELS_N = {len(models)};")
     lines.append(f"static const HwMeta HW_FALLBACK_META[] = {{{','.join(_fmt_meta(f, pool_idx) for f in frows)}}};")

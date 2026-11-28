@@ -7,8 +7,8 @@ import re
 import pytest
 
 from components.heatwhisper.registers import (
-    DEFAULT_ENABLED, DEFAULT_SENSORS, MAX_SELECTION, TIER_ADVANCED, TIER_RO,
-    generate_catalog_header, normalize_model,
+    DEFAULT_ENABLED, DEFAULT_SENSORS, MAX_SELECTION, NIBE_STABLE_MODELS,
+    TIER_ADVANCED, TIER_RO, generate_catalog_header, normalize_model,
 )
 
 TDIR = os.path.join(os.path.dirname(__file__), "..", "components", "heatwhisper")
@@ -34,7 +34,11 @@ def _array(hdr, name):
 
 
 def _rows(hdr, name):
-    return [m.groups() for m in ROW_RE.finditer(_array(hdr, name))]
+    if name == "HW_FALLBACK_META":
+        return [m.groups() for m in ROW_RE.finditer(_array(hdr, name))]
+    pool = [m.groups() for m in ROW_RE.finditer(_array(hdr, "HW_META_POOL"))]
+    idxs = [int(x) for x in _array(hdr, name).split(",") if x.strip()]
+    return [pool[i] for i in idxs]
 
 
 def _row(hdr, name, addr):
@@ -74,11 +78,16 @@ def test_normalize_model():
 
 
 def test_default_catalog_has_exact_nibe_model_list():
+    assert list(NIBE_STABLE_MODELS) == sorted(COMPILED_NIBE_MODELS)
     hdr = open(os.path.join(TDIR, "catalog.h")).read()
     block = hdr.split("HW_MODELS[] = {", 1)[1].split("};", 1)[0]
     names = re.findall(r'\{"([^"]+)",HW_MODEL_', block)
     assert names == sorted(COMPILED_NIBE_MODELS)
     assert "HW_MODELS_N = 15" in hdr
+    for name in COMPILED_NIBE_MODELS:
+        want = normalize_model(name)
+        assert f'{{"{name}",HW_MODEL_{want},' in block
+        assert re.search(rf'\{{"{re.escape(name)}",HW_MODEL_{want},\d+,1\}}', block)
 
 
 def test_reference_models_remain_on_disk():
@@ -93,11 +102,14 @@ def test_catalog_compacts_strings_into_shared_pool():
          "titel": "BT1 Outdoor", "unit": "°C", "min": "-500", "max": "500"}]}
     hdr = generate_catalog_header(models, {})
     assert "HW_STRINGS[]" in hdr
+    assert "HW_META_POOL[]" in hdr
     assert "uint16_t title_idx; uint16_t unit_idx;" in hdr
     assert "uint16_t opts_idx;" in hdr
     block = hdr.split("HW_MODEL_F750[] = {", 1)[1].split("};", 1)[0]
     assert '"BT1 Outdoor"' not in block
-    assert re.search(r"\{40004,10,3,0,-500,500,3,0,\d+,\d+,", block)
+    assert re.fullmatch(r"\d+(,\d+)*", block)
+    pool = hdr.split("HW_META_POOL[] = {", 1)[1].split("};", 1)[0]
+    assert re.search(r"\{40004,10,3,0,-500,500,3,0,\d+,\d+,", pool)
 
 
 def test_f750_40018_is_readonly_hot_gas(real_hdr):
@@ -161,9 +173,12 @@ def test_conflicting_rows_same_model_raise():
 def test_identical_duplicate_rows_dedupe():
     base = {"register": "40018", "factor": 10, "size": "s16", "mode": "R",
             "titel": "Hot Gas Temp", "unit": "°C", "min": "0", "max": "0"}
-    hdr = generate_catalog_header({"M": [base, dict(base)]}, {})
+    hdr = generate_catalog_header({"M": [base, dict(base)], "SMO40": [base], "F750": [base]}, {})
     assert len(_rows(hdr, "HW_MODEL_M")) == 1
-    assert '{"M",HW_MODEL_M,1}' in hdr
+    assert '{"M",HW_MODEL_M,1,0}' in hdr
+    assert '{"SMO40",HW_MODEL_SMO40,1,0}' in hdr
+    assert '{"F750",HW_MODEL_F750,1,1}' in hdr
+    assert "HW_META_POOL_N = 1" in hdr
 
 
 def test_model_rows_sorted_by_address(real_hdr):
@@ -191,8 +206,8 @@ def test_generate_catalog_header_layout():
     hdr = generate_catalog_header(models, hints)
     assert "HW_MODEL_F750" in hdr and "HW_MODELS" in hdr
     assert "HW_DEFAULTS" in hdr and "HW_MAX_SELECTION = 50" in hdr
-    assert "struct HwModel { const char *name; const HwMeta *meta; uint16_t meta_n; };" in hdr
-    assert '{"F750",HW_MODEL_F750,2}' in hdr
+    assert "struct HwModel { const char *name; const uint16_t *meta_idx; uint16_t meta_n; uint8_t stable; };" in hdr
+    assert '{"F750",HW_MODEL_F750,2,1}' in hdr
     r = _row(hdr, "HW_MODEL_F750", 40004)
     assert tuple(int(v) for v in r[:8]) == (40004, 10, 3, 0, -500, 500, 3, 0)
     assert _text(hdr, r, 8) == "BT1 Outdoor Temperature"
@@ -206,3 +221,13 @@ def test_generate_catalog_header_unknown_size_falls_back_to_s16():
          "titel": "Datum periodisk varmvatten", "unit": "", "min": "", "max": ""}]}
     hdr = generate_catalog_header(models, {})
     assert "{31561,1,3,0,0,0,3,0," in hdr
+    assert '{"VVMS320",HW_MODEL_VVMS320,1,0}' in hdr
+
+
+def test_experimental_28_model_catalog_keeps_stable_flags_and_per_model_scopes(real_hdr):
+    assert "HW_MODELS_N = 28" in real_hdr
+    block = real_hdr.split("HW_MODELS[] = {", 1)[1].split("};", 1)[0]
+    for name in REFERENCE_ONLY_MODELS:
+        want = normalize_model(name)
+        assert f'{{"{name}",HW_MODEL_{want},' in block
+        assert re.search(rf'\{{"{re.escape(name)}",HW_MODEL_{want},\d+,0\}}', block)

@@ -300,6 +300,23 @@ def test_hardened_pico_rejects_native_ota(tmp_path, component_source):
     assert "Pico W" in out
 
 
+def test_modbus_rtu_requires_experimental_models(tmp_path, component_source):
+    out_denied = _resolve(_write_fixture(
+        tmp_path / "modbus-denied", "heatwhisper_esp32.yaml", "universal", component_source,
+        include_ota_update=True,
+        extra="heatwhisper:\n  protocol: modbus_rtu\n  model: F750\n",
+    ), valid=False)
+    assert "experimental_models" in out_denied
+
+    cfg_ok = _resolve(_write_fixture(
+        tmp_path / "modbus-allowed", "heatwhisper_esp32.yaml", "universal", component_source,
+        include_ota_update=True,
+        extra="heatwhisper:\n  protocol: modbus_rtu\n  model: F750\n  experimental_models: true\n",
+    ), valid=True)
+    assert cfg_ok["heatwhisper"]["protocol"] == "modbus_rtu"
+    assert cfg_ok["heatwhisper"]["experimental_models"] is True
+
+
 def test_schema_reserves_picker_httpd_clients(monkeypatch):
     import sys
     from types import SimpleNamespace

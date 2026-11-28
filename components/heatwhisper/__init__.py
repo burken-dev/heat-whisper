@@ -1,11 +1,12 @@
 # components/heatwhisper/__init__.py
-import os, json, subprocess, esphome.codegen as cg
+import os, json, logging, subprocess, esphome.codegen as cg
 import esphome.config_validation as cv
 import esphome.final_validate as fv
 from esphome import pins
 from esphome.components import uart, web_server_base
-from .registers import (CATALOG_MODELS, generate_catalog_header, MAX_SELECTION,
-                         canon_unit, device_class_for_unit)
+from .registers import (CATALOG_MODELS, NIBE_STABLE_MODELS, generate_catalog_header,
+                         MAX_SELECTION, canon_unit, device_class_for_unit)
+_LOGGER = logging.getLogger(__name__)
 CODEOWNERS = ["@andreas"]
 AUTO_LOAD = ["sensor", "number", "switch", "select", "button", "web_server_base"]  # runtime entities; no YAML platforms required
 heatwhisper_ns = cg.esphome_ns.namespace("heatwhisper")
@@ -35,11 +36,18 @@ def _consume_picker_sockets(config):
     return config
 
 
+def _validate_experimental_gate(config):
+    if config["protocol"] == "modbus_rtu" and not config["experimental_models"]:
+        raise cv.Invalid("protocol: modbus_rtu is experimental; set experimental_models: true to opt in")
+    return config
+
+
 CONFIG_SCHEMA = cv.All(
     cv.Schema({
         cv.GenerateID(): cv.declare_id(HeatWhisper),
         cv.Optional("protocol", default="nibe"): cv.one_of("nibe", "modbus_rtu"),
         cv.Optional("security_profile", default="universal"): cv.one_of("universal", "hardened"),
+        cv.Optional("experimental_models", default=False): cv.boolean,
         cv.Optional("model", default=""): cv.string,
         cv.Optional("modbus_address", default=1): cv.int_range(min=1, max=247),
         cv.Optional(CONF_EXTRA_POLL, default=[]): cv.ensure_list(cv.int_),
@@ -47,6 +55,7 @@ CONFIG_SCHEMA = cv.All(
         cv.GenerateID(CONF_PICKER_ID): cv.declare_id(HeatWhisperPickerHandler),
         cv.GenerateID(CONF_WEB_SERVER_BASE_ID): cv.use_id(web_server_base.WebServerBase),
     }).extend(uart.UART_DEVICE_SCHEMA),  # provides uart_id (register_uart_device needs it)
+    _validate_experimental_gate,
     _consume_picker_sockets,
 )
 
@@ -143,19 +152,28 @@ async def to_code(config):
     picker = cg.new_Pvariable(config[CONF_PICKER_ID], base, var)
     await cg.register_component(picker, config)
     models = {}
+    experimental = config["experimental_models"]
     mdir = os.path.join(os.path.dirname(__file__), "models")  # ponytail: vendored MIT maps, see models/LICENSE
-    for name in CATALOG_MODELS:
+    model_names = (
+        sorted(f[:-5] for f in os.listdir(mdir) if f.endswith(".json"))
+        if experimental else NIBE_STABLE_MODELS
+    )
+    for name in model_names:
         with open(os.path.join(mdir, f"{name}.json")) as fh:
             models[name] = json.load(fh)
     hints_path = os.path.join(os.path.dirname(__file__), "entity_hints.json")
     hints = json.load(open(hints_path)) if os.path.exists(hints_path) else {}
     transports_path = os.path.join(os.path.dirname(__file__), "transports.json")
     transports = ({k: v for k, v in json.load(open(transports_path)).items()
-                   if k in CATALOG_MODELS} if os.path.exists(transports_path) else {})
+                   if k in models} if os.path.exists(transports_path) else {})
     protocol = config["protocol"]
     if protocol == "modbus_rtu":
         if not config["model"] or config["model"] not in transports:
             raise cv.Invalid("modbus_rtu protocol requires model: one of " + ", ".join(sorted(transports)))
+        _LOGGER.warning(
+            "HeatWhisper protocol 'modbus_rtu' is experimental: HW_TRANSPORTS baud/parity are not applied dynamically; ensure YAML uart: settings match the bus"
+        )
+    cg.add(var.set_experimental_models(experimental))
     cg.add(var.set_protocol_is_modbus(protocol == "modbus_rtu"))
     profile = config["security_profile"].upper()
     cg.add(var.set_security_profile(cg.RawExpression(

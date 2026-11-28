@@ -367,7 +367,7 @@ int main() {
     assert(hw.activate_model_("F750"));
     assert(hw.model_known());
     assert(hw.active_model() != nullptr);
-    assert(hw.active_model()->meta == HW_MODEL_F750);
+    assert(hw.active_model()->meta_idx == HW_MODEL_F750);
     assert(strcmp(hw.active_model()->name, "F750") == 0);
   }
   // 2. Unknown/empty names select fallback metadata and return false.
@@ -419,7 +419,7 @@ int main() {
     auto f = announcement("F750");
     hw.on_frame_(f.data(), (uint8_t) f.size());
     assert(hw.model_known());
-    assert(hw.active_model()->meta == HW_MODEL_F750);
+    assert(hw.active_model()->meta_idx == HW_MODEL_F750);
     assert(entity_count() == 10);
     assert(App.sensors.size() == 10);
     assert(App.numbers.empty() && non_system_switches() == 0 && App.selects.empty());
@@ -464,7 +464,7 @@ int main() {
     auto f = announcement("F1345");
     hw.on_frame_(f.data(), (uint8_t) f.size());
     assert(hw.model_reboot_required());
-    assert(hw.active_model()->meta == HW_MODEL_F750);  // not swapped
+    assert(hw.active_model()->meta_idx == HW_MODEL_F750);  // not swapped
     assert(hw.meta_for(40018) == before);
     assert(entity_count() == n_before);  // no rebuild
     assert(hw.writes_.empty());  // queued writes dropped
@@ -523,11 +523,11 @@ int main() {
     hw.setup();
     auto first = announcement("F750");
     hw.on_frame_(first.data(), (uint8_t) first.size());
-    assert(hw.active_model()->meta == HW_MODEL_F750);
+    assert(hw.active_model()->meta_idx == HW_MODEL_F750);
     auto second = announcement("F1345");
     hw.on_frame_(second.data(), (uint8_t) second.size());
     assert(hw.model_known());
-    assert(hw.active_model()->meta == HW_MODEL_F1345);
+    assert(hw.active_model()->meta_idx == HW_MODEL_F1345);
     assert(!hw.model_reboot_required());
     assert(entity_count() == 10);
     assert(App.numbers.empty() && non_system_switches() == 0 && App.selects.empty());

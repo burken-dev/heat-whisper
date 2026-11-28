@@ -34,6 +34,8 @@ def test_reference_nibe_modbus40_allowlist():
                     "VVM225", "VVM310", "VVM320", "VVM325", "VVM500", "SMO40"}
 
 def test_modbus_model_gated_on_transports():
-    # S-series (TCP-only) and accessories must be rejected in modbus_rtu mode.
+    # S-series (TCP-only) and accessories must be rejected in modbus_rtu mode,
+    # and modbus_rtu itself requires experimental_models: true.
     src = open(os.path.join(TDIR, "__init__.py")).read()
     assert "not in transports" in src
+    assert "experimental_models" in src

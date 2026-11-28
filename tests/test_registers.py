@@ -2,6 +2,21 @@
 import json, os
 
 
+def _pool_rows(hdr):
+    import re
+    row_re = re.compile(r'\{[^}]+\}')
+    return row_re.findall(hdr.split("HW_META_POOL[] = {", 1)[1].split("};", 1)[0])
+
+
+def _model_entry(hdr, name, addr):
+    pool = _pool_rows(hdr)
+    idxs = [int(x) for x in hdr.split(f"HW_MODEL_{name}[] = {{", 1)[1].split("};", 1)[0].split(",") if x]
+    for idx in idxs:
+        if pool[idx].startswith(f"{{{addr},"):
+            return pool[idx]
+    raise AssertionError(f"{addr} missing in HW_MODEL_{name}")
+
+
 def test_per_model_bounds_not_merged():
     # P0: a shared global table let one model's 0/0 (or R/W) metadata leak into
     # another model; each model must keep its own bounds.
@@ -13,10 +28,8 @@ def test_per_model_bounds_not_merged():
                "mode": "R/W", "min": "-30000", "max": "30000"}],
     }
     hdr = generate_catalog_header(models, {})
-    a = hdr.split("HW_MODEL_A[] = {", 1)[1].split("};", 1)[0]
-    b = hdr.split("HW_MODEL_B[] = {", 1)[1].split("};", 1)[0]
-    assert "{43005,10,3,1,0,0," in a
-    assert "{43005,10,3,1,-30000,30000," in b
+    assert _model_entry(hdr, "A", 43005).startswith("{43005,10,3,1,0,0,")
+    assert _model_entry(hdr, "B", 43005).startswith("{43005,10,3,1,-30000,30000,")
 
 
 def test_real_43005_resolves_nonzero_minmax():
@@ -28,8 +41,7 @@ def test_real_43005_resolves_nonzero_minmax():
             with open(os.path.join(mdir, f)) as fh:
                 models[f[:-5]] = json.load(fh)
     hdr = generate_catalog_header(models, {})
-    block = hdr.split("HW_MODEL_F1145[] = {", 1)[1].split("};", 1)[0]
-    entry = block[block.index("{43005,"):block.index("{43005,") + 80]
+    entry = _model_entry(hdr, "F1145", 43005)
     assert "-30000" in entry and "30000" in entry
 
 

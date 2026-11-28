@@ -297,7 +297,7 @@ int main() {
     changed_before_reboot.setup();
     assert(stored_grant_valid());
     hear_model(changed_before_reboot, "F1345");
-    assert(changed_before_reboot.active_model()->meta == HW_MODEL_F1345);
+    assert(changed_before_reboot.active_model()->meta_idx == HW_MODEL_F1345);
     assert(!stored_grant_valid());
     assert(changed_before_reboot.security_mode() == SecurityMode::CLAIMED);
     assert(!changed_before_reboot.model_reboot_required());
@@ -838,7 +838,8 @@ int main() {
     assert(!stored_grant_valid());
   }
 
-  // 10. A saved protocol change revokes the grant and queued writes immediately.
+  // 10. Runtime mode switches to Modbus require experimental_models: true;
+  //     a saved protocol change revokes the grant and queued writes immediately.
   {
     reset_all();
     store_grant(valid_grant());
@@ -851,6 +852,12 @@ int main() {
     hw.queue_write(47011, 5);
     assert(hw.writes_.size() == 1);
     TestPicker picker(&hw);
+    assert(picker.post("/heatwhisper/registers/mode",
+                       {{"mode", "modbus"}, {"model", "F750"}}) == 403);
+    assert(stored_grant_valid());
+    assert(hw.writes_.size() == 1);
+
+    hw.set_experimental_models(true);
     assert(picker.post("/heatwhisper/registers/mode",
                        {{"mode", "modbus"}, {"model", "F750"}}) == 200);
     assert(!stored_grant_valid());
@@ -932,6 +939,167 @@ def _compile_and_run():
         proc = subprocess.run([exe], capture_output=True, text=True)
         assert proc.returncode == 0, f"harness failed:\n{proc.stdout}\n{proc.stderr}"
         assert "control grant harness ok" in proc.stdout
+
+
+def test_experimental_gate_and_unsupported_fc_skip():
+    from components.heatwhisper.registers import generate_catalog_header
+    models = {
+        "F750": [
+            {"register": "40004", "factor": 10, "size": "s16", "mode": "R",
+             "titel": "BT1 Outdoor", "unit": "°C", "min": "-500", "max": "500"},
+        ],
+        "SMO40": [
+            {"register": "20001", "factor": 1, "size": "u8", "mode": "R",
+             "mb_fc": 1, "titel": "Coil One", "unit": ""},
+            {"register": "20002", "factor": 1, "size": "u8", "mode": "R",
+             "mb_fc": 2, "titel": "Discrete Two", "unit": ""},
+            {"register": "47011", "factor": 1, "size": "s8", "mode": "R/W",
+             "mb_fc": 3, "titel": "Heat Offset S1", "unit": "", "min": "-10", "max": "10"},
+        ],
+    }
+    transports = {
+        "SMO40": {"protocol": "modbus_rtu", "baud": 9600, "parity": "NONE", "address": 1, "write_fc": 16},
+    }
+    cat = generate_catalog_header(models, {}, transports)
+    stubs = dict(STUBS)
+    stubs["esphome/components/uart/uart.h"] = """\
+#pragma once
+#include <cstddef>
+#include <cstdint>
+#include <vector>
+#include "esphome/core/hal.h"
+namespace esphome {
+inline std::vector<uint8_t> stub_tx_bytes;
+namespace uart {
+class UARTDevice {
+ public:
+  virtual ~UARTDevice() = default;
+  void write_array(const uint8_t *data, size_t len) {
+    stub_tx_bytes.insert(stub_tx_bytes.end(), data, data + len);
+  }
+  void flush() {}
+  int available() { return 0; }
+  bool read_byte(uint8_t *) { return false; }
+};
+}  // namespace uart
+}  // namespace esphome
+"""
+    stubs["catalog.h"] = cat
+    exp_harness = r"""
+#include "heatwhisper.cpp"
+#include <cassert>
+#include <cstdio>
+#include <cstring>
+
+using namespace esphome;
+using namespace esphome::heatwhisper;
+
+struct TestHW : HeatWhisperComponent {
+  using HeatWhisperComponent::poll_one_;
+  using HeatWhisperComponent::polled_;
+  using HeatWhisperComponent::record_bus_success_;
+  using HeatWhisperComponent::writes_;
+};
+
+struct TestPicker {
+  web_server_base::WebServerBase base;
+  HeatWhisperPickerHandler handler;
+  explicit TestPicker(HeatWhisperComponent *p) : handler(&base, p) {}
+  int post(const char *path, const std::map<std::string, std::string> &args) {
+    AsyncWebServerRequest req;
+    req.method_ = HTTP_POST;
+    req.url_ = path;
+    req.args_ = args;
+    handler.handleRequest(&req);
+    return req.last_code_;
+  }
+  std::string list_json() {
+    AsyncWebServerRequest req;
+    req.url_ = "/heatwhisper/registers";
+    req.args_["format"] = "json";
+    handler.handleRequest(&req);
+    return req.last_body_;
+  }
+};
+
+int main() {
+  ControlGrant g{};
+  g.version = kControlGrantVersion;
+  g.protocol = 0;
+  std::strncpy(g.confirmed_model, "SMO40", sizeof(g.confirmed_model) - 1);
+  auto pref = global_preferences->make_preference<ControlGrant>(HW_GRANT_TYPE, true);
+  pref.save(&g);
+
+  TestHW locked_exp;
+  locked_exp.set_api_provisioned_for_test(true);
+  locked_exp.set_picker_unlocked(true);
+  locked_exp.set_model("SMO40");
+  locked_exp.setup();
+  locked_exp.record_bus_success_();
+  assert(!locked_exp.model_is_stable());
+  assert(!locked_exp.register_write_allowed(47011));  // unstable model blocked without experimental_models
+  locked_exp.queue_write(47011, 2);
+  assert(locked_exp.writes_.empty());
+
+  TestPicker p1(&locked_exp);
+  std::string j1 = p1.list_json();
+  assert(j1.find("\"experimental_models\":0") != std::string::npos);
+  assert(j1.find("{\"m\":\"SMO40\"") == std::string::npos);
+  assert(j1.find("\"modbus_models\":[]") != std::string::npos);
+  assert(p1.post("/heatwhisper/registers/mode", {{"mode", "nibe"}, {"model", "SMO40"}}) == 403);
+
+  locked_exp.set_experimental_models(true);
+  assert(locked_exp.register_write_allowed(47011));
+  std::string j2 = p1.list_json();
+  assert(j2.find("\"experimental_models\":1") != std::string::npos);
+  assert(j2.find("{\"m\":\"SMO40\"") != std::string::npos);
+  assert(j2.find("\"modbus_models\":[\"SMO40\"]") != std::string::npos);
+
+  // FC01 and FC02 must be skipped cleanly rather than coerced to FC03.
+  stub_pref_store().clear();
+  TestHW modbus;
+  modbus.set_experimental_models(true);
+  modbus.set_protocol_is_modbus(true);
+  modbus.set_model("SMO40");
+  modbus.setup();
+  modbus.polled_ = {20001, 20002};
+  stub_tx_bytes.clear();
+  modbus.poll_one_();
+  assert(stub_tx_bytes.empty());
+  modbus.polled_ = {20001, 20002, 47011};
+  modbus.poll_one_();
+  assert(stub_tx_bytes.size() == 8 && stub_tx_bytes[1] == 3);
+  printf("experimental gate harness ok\n");
+  return 0;
+}
+"""
+    with tempfile.TemporaryDirectory() as td:
+        import glob, shutil
+        comp_td = os.path.join(td, "comp")
+        os.makedirs(comp_td, exist_ok=True)
+        for p in glob.glob(os.path.join(COMP, "*.h")) + glob.glob(os.path.join(COMP, "*.cpp")):
+            if os.path.basename(p) != "catalog.h":
+                shutil.copy2(p, comp_td)
+        with open(os.path.join(comp_td, "catalog.h"), "w") as fh:
+            fh.write(cat)
+        for rel, content in stubs.items():
+            if rel == "catalog.h":
+                continue
+            path = os.path.join(td, rel)
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, "w") as fh:
+                fh.write(content)
+        src = os.path.join(td, "harness.cpp")
+        exe = os.path.join(td, "harness")
+        with open(src, "w") as fh:
+            fh.write(exp_harness)
+        proc = subprocess.run(
+            ["g++", "-std=c++17", "-Wall", "-Werror", "-DUSE_NETWORK", src, "-o", exe,
+             f"-I{td}", f"-I{comp_td}"], capture_output=True, text=True)
+        assert proc.returncode == 0, f"compile failed:\n{proc.stderr}"
+        proc = subprocess.run([exe], capture_output=True, text=True)
+        assert proc.returncode == 0, f"harness failed:\n{proc.stdout}\n{proc.stderr}"
+        assert "experimental gate harness ok" in proc.stdout
 
 
 def test_control_grant_harness():

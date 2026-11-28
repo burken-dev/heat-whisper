@@ -163,6 +163,9 @@ class HeatWhisperComponent : public esphome::Component, public esphome::uart::UA
   const HwModel *active_model() const { return active_model_; }
   bool model_known() const { return model_known_; }
   bool model_reboot_required() const { return model_reboot_required_; }
+  void set_experimental_models(bool enabled) { experimental_models_ = enabled; }
+  bool experimental_models() const { return experimental_models_; }
+  bool model_is_stable() const { return active_model_ != nullptr && active_model_->stable != 0; }
   void set_security_profile(SecurityProfile profile) { security_profile_ = profile; }
   SecurityProfile security_profile() const { return security_profile_; }
   bool api_provisioned() const;
@@ -222,6 +225,7 @@ class HeatWhisperComponent : public esphome::Component, public esphome::uart::UA
   bool model_reboot_required_{false};  // announcement changed after creation; fail closed
   BusHealth bus_health_;
   bool bus_fresh_{false};  // cleared after the fresh-to-stale state is published
+  bool experimental_models_{false};
   SecurityProfile security_profile_{SecurityProfile::UNIVERSAL};
   int8_t api_provisioned_override_{-1};
   bool picker_unlocked_{false};
