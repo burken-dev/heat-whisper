@@ -407,7 +407,7 @@ int main() {
     assert(hw.entities_created_ && hw.model_known());
     const HwMeta *before = hw.meta_for(40018);
     size_t n_before = entity_count();
-    assert(!hw.writes_.empty());  // setup queued the alarm reset
+    assert(hw.writes_.empty());  // Task 3 authorization gate drops the factory startup reset
     auto f = announcement("VVMS320");
     hw.on_frame_(f.data(), (uint8_t) f.size());
     assert(hw.model_reboot_required());

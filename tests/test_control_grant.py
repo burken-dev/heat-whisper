@@ -1,0 +1,489 @@
+# tests/test_control_grant.py — Task 3: control grant, effective mode, and
+# device-side write authorization. Compiles the real component against minimal
+# ESPHome stubs with an in-memory preference store so persistence/reboot and
+# picker authorization are executed rather than only checked as source text.
+import os
+import subprocess
+import tempfile
+
+from tests.test_runtime_catalog import STUBS as BASE_STUBS
+
+REPO = os.path.join(os.path.dirname(__file__), "..")
+COMP = os.path.join(REPO, "components", "heatwhisper")
+GRANT_H = os.path.join(COMP, "control_grant.h")
+HDR = os.path.join(COMP, "heatwhisper.h")
+CPP = os.path.join(COMP, "heatwhisper.cpp")
+
+PREFS_STUB = r"""
+#pragma once
+#include <cstdint>
+#include <cstring>
+#include <map>
+#include <vector>
+namespace esphome {
+inline std::map<uint32_t, std::vector<uint8_t>> &stub_pref_store() {
+  static std::map<uint32_t, std::vector<uint8_t>> store;
+  return store;
+}
+class ESPPreferenceObject {
+ public:
+  uint32_t type_{0};
+  template <typename T> bool load(T *out) {
+    auto it = stub_pref_store().find(type_);
+    if (it == stub_pref_store().end() || it->second.size() != sizeof(T)) return false;
+    std::memcpy(out, it->second.data(), sizeof(T));
+    return true;
+  }
+  template <typename T> bool save(const T *in) {
+    auto &bytes = stub_pref_store()[type_];
+    const auto *data = reinterpret_cast<const uint8_t *>(in);
+    bytes.assign(data, data + sizeof(T));
+    return true;
+  }
+};
+class ESPPreferences {
+ public:
+  template <typename T> ESPPreferenceObject make_preference(uint32_t type, bool) {
+    ESPPreferenceObject pref;
+    pref.type_ = type;
+    return pref;
+  }
+};
+inline ESPPreferences stub_preferences;
+inline ESPPreferences *global_preferences = &stub_preferences;
+}  // namespace esphome
+"""
+
+STUBS = dict(BASE_STUBS)
+STUBS["esphome/core/preferences.h"] = PREFS_STUB
+
+HARNESS = r"""
+#include "heatwhisper.cpp"
+#include <cassert>
+#include <cstdio>
+#include <cstring>
+
+using namespace esphome;
+using namespace esphome::heatwhisper;
+
+struct TestHW : HeatWhisperComponent {
+  using HeatWhisperComponent::activate_model_;
+  using HeatWhisperComponent::bus_healthy_;
+  using HeatWhisperComponent::entities_created_;
+  using HeatWhisperComponent::modbus_;
+  using HeatWhisperComponent::on_frame_;
+  using HeatWhisperComponent::on_modbus_frame_;
+  using HeatWhisperComponent::pending_addr_;
+  using HeatWhisperComponent::poll_one_;
+  using HeatWhisperComponent::writes_;
+};
+
+struct TestPicker {
+  web_server_base::WebServerBase base;
+  HeatWhisperPickerHandler handler;
+  explicit TestPicker(HeatWhisperComponent *p) : handler(&base, p) {}
+  int post(const char *path, const std::map<std::string, std::string> &args) {
+    AsyncWebServerRequest req;
+    req.method_ = HTTP_POST;
+    req.url_ = path;
+    req.args_ = args;
+    handler.handleRequest(&req);
+    return req.last_code_;
+  }
+};
+
+static void reset_all() {
+  stub_pref_store().clear();
+  stub_millis = 0;
+  App.sensors.clear(); App.numbers.clear(); App.switches.clear(); App.selects.clear();
+}
+
+static ControlGrant valid_grant(const char *model = "F750", uint8_t protocol = 0,
+                                uint8_t pending = 0) {
+  ControlGrant g{};
+  g.version = kControlGrantVersion;
+  g.protocol = protocol;
+  std::strncpy(g.confirmed_model, model, sizeof(g.confirmed_model) - 1);
+  g.pending_reboot = pending;
+  return g;
+}
+
+static void store_grant(const ControlGrant &g) {
+  auto pref = global_preferences->make_preference<ControlGrant>(HW_GRANT_TYPE, true);
+  pref.save(&g);
+}
+
+static ControlGrant stored_grant() {
+  ControlGrant g{};
+  auto pref = global_preferences->make_preference<ControlGrant>(HW_GRANT_TYPE, true);
+  pref.load(&g);
+  return g;
+}
+
+static bool stored_grant_valid() {
+  ControlGrant g = stored_grant();
+  return grant_valid(&g);
+}
+
+// 5C 00 20 6D LEN [3 pad bytes] model-bytes CHK.
+static std::vector<uint8_t> announcement(const char *model) {
+  std::vector<uint8_t> f = {0x5C, 0x00, 0x20, 0x6D, 0x00, 0x00, 0x00, 0x00};
+  for (const char *p = model; *p; p++) f.push_back((uint8_t) *p);
+  f[4] = (uint8_t) (f.size() - 5);
+  f.push_back(nibe::calc_crc_5c(f.data()));
+  return f;
+}
+
+static void hear_model(TestHW &hw, const char *model) {
+  auto f = announcement(model);
+  hw.on_frame_(f.data(), (uint8_t) f.size());
+}
+
+int main() {
+  // 1. Pure mode/write policy: factory ignores grants; only CONTROL can write.
+  {
+    ControlGrant g = valid_grant();
+    static_assert(sizeof(ControlGrant{}) == 32, "grant NVS layout");
+    assert(effective_mode(SecurityProfile::FACTORY, &g, true, true) == SecurityMode::FACTORY);
+    assert(effective_mode(SecurityProfile::FACTORY, nullptr, false, false) == SecurityMode::FACTORY);
+    assert(effective_mode(SecurityProfile::ADOPTED, nullptr, true, true) == SecurityMode::ADOPTED);
+    assert(effective_mode(SecurityProfile::ADOPTED, &g, true, true) == SecurityMode::CONTROL);
+    assert(effective_mode(SecurityProfile::ADOPTED, &g, false, true) == SecurityMode::ADOPTED);
+    assert(effective_mode(SecurityProfile::ADOPTED, &g, true, false) == SecurityMode::ADOPTED);
+
+    ControlGrant corrupt = g;
+    corrupt.version++;
+    assert(effective_mode(SecurityProfile::ADOPTED, &corrupt, true, true) == SecurityMode::ADOPTED);
+    corrupt = g; corrupt.protocol = 2;
+    assert(effective_mode(SecurityProfile::ADOPTED, &corrupt, true, true) == SecurityMode::ADOPTED);
+    corrupt = g; corrupt.pending_reboot = 2;
+    assert(effective_mode(SecurityProfile::ADOPTED, &corrupt, true, true) == SecurityMode::ADOPTED);
+    corrupt = g; corrupt.confirmed_model[0] = '\0';
+    assert(effective_mode(SecurityProfile::ADOPTED, &corrupt, true, true) == SecurityMode::ADOPTED);
+    corrupt = g; std::memset(corrupt.confirmed_model, 'X', sizeof(corrupt.confirmed_model));
+    assert(effective_mode(SecurityProfile::ADOPTED, &corrupt, true, true) == SecurityMode::ADOPTED);
+    corrupt = valid_grant("F750", 0, 1);
+    assert(effective_mode(SecurityProfile::ADOPTED, &corrupt, true, true) == SecurityMode::ADOPTED);
+
+    assert(!can_write(SecurityMode::FACTORY, true, true, 1));
+    assert(!can_write(SecurityMode::ADOPTED, true, true, 1));
+    assert(!can_write(SecurityMode::CONTROL, false, true, 1));
+    assert(!can_write(SecurityMode::CONTROL, true, false, 1));
+    assert(!can_write(SecurityMode::CONTROL, true, true, 0));
+    assert(can_write(SecurityMode::CONTROL, true, true, 1));
+    assert(can_write(SecurityMode::CONTROL, true, true, 3));
+  }
+
+  // 2. Default/factory boot is read-only and persistently clears any grant.
+  {
+    reset_all();
+    store_grant(valid_grant());
+    TestHW hw;
+    hw.set_model("F750");
+    hw.setup();
+    assert(hw.security_profile() == SecurityProfile::FACTORY);
+    assert(hw.security_mode() == SecurityMode::FACTORY);
+    assert(!hw.control_enabled());
+    assert(!stored_grant_valid());
+    assert(!hw.register_write_allowed(47011));
+    hw.queue_write(47011, 5);
+    assert(hw.writes_.empty());
+  }
+
+  // 3. Adopted with missing or corrupt grant stays ADOPTED and clears corruption.
+  {
+    reset_all();
+    TestHW missing;
+    missing.set_security_profile(SecurityProfile::ADOPTED);
+    missing.set_model("F750");
+    missing.setup();
+    assert(missing.security_mode() == SecurityMode::ADOPTED);
+    assert(!missing.control_enabled());
+    missing.queue_write(47011, 5);
+    assert(missing.writes_.empty());
+
+    ControlGrant corrupt = valid_grant();
+    corrupt.version = 99;
+    store_grant(corrupt);
+    TestHW broken;
+    broken.set_security_profile(SecurityProfile::ADOPTED);
+    broken.set_model("F750");
+    broken.setup();
+    assert(broken.security_mode() == SecurityMode::ADOPTED);
+    assert(!stored_grant_valid());
+    broken.queue_write(47011, 5);
+    assert(broken.writes_.empty());
+  }
+
+  // 4. A matching adopted grant enables CONTROL; model/protocol mismatch clears it.
+  {
+    reset_all();
+    store_grant(valid_grant());
+    TestHW matching;
+    matching.set_security_profile(SecurityProfile::ADOPTED);
+    matching.set_model("F750");
+    matching.setup();
+    assert(matching.security_mode() == SecurityMode::CONTROL);
+    assert(matching.control_enabled());
+
+    reset_all();
+    store_grant(valid_grant());
+    TestHW autodetect;
+    autodetect.set_security_profile(SecurityProfile::ADOPTED);
+    autodetect.setup();
+    assert(autodetect.security_mode() == SecurityMode::ADOPTED);  // unknown fails closed
+    assert(stored_grant_valid());  // but OTA/autodetect may still confirm this model
+    hear_model(autodetect, "F750");
+    assert(autodetect.security_mode() == SecurityMode::CONTROL);
+
+    reset_all();
+    store_grant(valid_grant());
+    TestHW wrong_model;
+    wrong_model.set_security_profile(SecurityProfile::ADOPTED);
+    wrong_model.set_model("VVMS320");
+    wrong_model.setup();
+    assert(!stored_grant_valid());  // known boot-time mismatch is cleared immediately
+    assert(wrong_model.security_mode() == SecurityMode::ADOPTED);
+    assert(!stored_grant_valid());
+    assert(wrong_model.activate_model_("F750"));
+    assert(wrong_model.security_mode() == SecurityMode::ADOPTED);  // grant was cleared, not repaired
+
+    reset_all();
+    store_grant(valid_grant("F750", 1));
+    TestHW wrong_protocol;
+    wrong_protocol.set_security_profile(SecurityProfile::ADOPTED);
+    wrong_protocol.set_model("F750");
+    wrong_protocol.setup();
+    assert(!stored_grant_valid());  // known boot-time protocol mismatch is cleared immediately
+    assert(wrong_protocol.security_mode() == SecurityMode::ADOPTED);
+    assert(!stored_grant_valid());
+  }
+
+  // 5. A changed 0x6D announcement invalidates CONTROL immediately.
+  {
+    reset_all();
+    store_grant(valid_grant());
+    TestHW hw;
+    hw.set_security_profile(SecurityProfile::ADOPTED);
+    hw.set_model("F750");
+    hw.setup();
+    assert(hw.security_mode() == SecurityMode::CONTROL);
+    hear_model(hw, "VVMS320");
+    assert(hw.model_reboot_required());
+    assert(hw.security_mode() == SecurityMode::ADOPTED);
+    assert(!stored_grant_valid());
+  }
+
+  // 6. CONTROL rejects stale bus, unknown/fallback, and read-only addresses;
+  //    it accepts only a writable active-model row after pump communication.
+  {
+    reset_all();
+    store_grant(valid_grant());
+    TestHW hw;
+    hw.set_security_profile(SecurityProfile::ADOPTED);
+    hw.set_model("F750");
+    hw.setup();
+    assert(hw.security_mode() == SecurityMode::CONTROL);
+    assert(!hw.bus_healthy());
+    assert(!hw.register_write_allowed(47011));
+    hw.queue_write(47011, 5);
+    assert(hw.writes_.empty());
+
+    hear_model(hw, "F750");
+    assert(hw.bus_healthy());
+    assert(hw.register_write_allowed(47011));
+    assert(!hw.register_write_allowed(40004));  // read-only sensor
+    assert(!hw.register_write_allowed(40018));  // read-only in F750
+    assert(!hw.register_write_allowed(49999));  // absent from active model
+    assert(!hw.register_write_allowed(10001));  // wire-level read-only range
+    hw.queue_write(47011, 5);
+    assert(hw.writes_.size() == 1 && hw.writes_.front().addr == 47011);
+
+    assert(!hw.activate_model_("NoSuchModel"));
+    assert(!hw.model_known());
+    assert(hw.security_mode() == SecurityMode::ADOPTED);
+    assert(!hw.register_write_allowed(40004));  // fallback rows are read-only
+  }
+
+  // 7. Same address is authorized only under its confirmed model/protocol.
+  {
+    reset_all();
+    store_grant(valid_grant("VVMS320"));
+    TestHW vvm;
+    vvm.set_security_profile(SecurityProfile::ADOPTED);
+    vvm.set_model("VVMS320");
+    vvm.setup();
+    hear_model(vvm, "VVMS320");
+    assert(vvm.register_write_allowed(40018));
+    assert(vvm.meta_for(40018)->rw == 2);
+
+    reset_all();
+    store_grant(valid_grant("F750", 1));
+    TestHW modbus;
+    modbus.set_security_profile(SecurityProfile::ADOPTED);
+    modbus.set_protocol_is_modbus(true);
+    modbus.set_model("F750");
+    modbus.setup();
+    assert(modbus.security_mode() == SecurityMode::CONTROL);
+    assert(!modbus.register_write_allowed(47011));
+    modbus.poll_one_();
+    uint8_t response[7] = {1, 3, 2, 0, 0, 0, 0};
+    uint16_t crc = HeatWhisperComponent::crc16_modbus(response, 5);
+    response[5] = crc & 0xFF;
+    response[6] = crc >> 8;
+    modbus.on_modbus_frame_(response, sizeof(response));
+    assert(modbus.bus_healthy());
+    assert(modbus.register_write_allowed(47011));
+    modbus.queue_write(47011, 5);
+    assert(modbus.writes_.size() == 1);
+  }
+
+  // 8. enable_control validates active model, protocol, and exact firmware;
+  //    pending_reboot persists, blocks writes, and clears only on the next boot.
+  {
+    reset_all();
+    TestHW hw;
+    hw.set_security_profile(SecurityProfile::ADOPTED);
+    hw.set_model("F750");
+    hw.setup();
+    assert(!hw.enable_control("NoSuchModel", 0, HW_FW_VERSION));
+    assert(!hw.enable_control("F1255", 0, HW_FW_VERSION));  // known, but not the active model
+    assert(!hw.enable_control("F750", 0, "wrong-firmware"));
+    assert(!hw.enable_control("F750", 0, ""));
+    assert(!hw.enable_control("F750", 1, HW_FW_VERSION));
+    assert(!hw.enable_control("F750", 2, HW_FW_VERSION));
+    assert(hw.enable_control("F750", 0, HW_FW_VERSION));
+
+    ControlGrant saved = stored_grant();
+    assert(saved.version == kControlGrantVersion);
+    assert(saved.protocol == 0 && saved.pending_reboot == 1);
+    assert(std::strcmp(saved.confirmed_model, "F750") == 0);
+    assert(hw.security_mode() == SecurityMode::ADOPTED);
+    assert(!hw.control_enabled());
+    hear_model(hw, "F750");
+    assert(!hw.register_write_allowed(47011));
+    hw.queue_write(47011, 5);
+    assert(hw.writes_.empty());
+    assert(stored_grant().pending_reboot == 1);  // checking mode must not consume the grant
+
+    TestHW rebooted;
+    rebooted.set_security_profile(SecurityProfile::ADOPTED);
+    rebooted.set_model("F750");
+    rebooted.setup();
+    assert(stored_grant().pending_reboot == 0);
+    assert(rebooted.security_mode() == SecurityMode::CONTROL);
+    hear_model(rebooted, "F750");
+    assert(rebooted.register_write_allowed(47011));
+    rebooted.queue_write(47011, 5);
+    assert(rebooted.writes_.size() == 1);
+
+    TestHW factory;
+    assert(!factory.enable_control("F750", 0, HW_FW_VERSION));
+    stub_pref_store().erase(HW_MODE_TYPE);  // isolate autodetection from the prior saved model
+    TestHW unknown;
+    unknown.set_security_profile(SecurityProfile::ADOPTED);
+    unknown.setup();
+    assert(!unknown.enable_control("F750", 0, HW_FW_VERSION));
+  }
+
+  // 9. Picker mutation is device-gated: factory denied; unknown model locked;
+  //    adopted selection still validates every address against active metadata.
+  {
+    reset_all();
+    TestHW factory;
+    factory.set_model("F750");
+    factory.setup();
+    TestPicker factory_picker(&factory);
+    assert(factory_picker.post("/heatwhisper/registers/save", {{"addrs", "40004"}}) == 403);
+    assert(factory_picker.post("/heatwhisper/registers/mode", {{"mode", "nibe"}}) == 403);
+
+    reset_all();
+    TestHW unknown;
+    unknown.set_security_profile(SecurityProfile::ADOPTED);
+    unknown.setup();
+    TestPicker unknown_picker(&unknown);
+    assert(unknown_picker.post("/heatwhisper/registers/save", {{"addrs", "40004"}}) == 409);
+    assert(unknown_picker.post("/heatwhisper/registers/mode", {{"mode", "nibe"}, {"model", "F750"}}) == 200);
+
+    reset_all();
+    TestHW adopted;
+    adopted.set_security_profile(SecurityProfile::ADOPTED);
+    adopted.set_model("F750");
+    adopted.setup();
+    TestPicker picker(&adopted);
+    assert(picker.post("/heatwhisper/registers/save", {{"addrs", "40004,47011:r"}}) == 200);
+    assert(picker.post("/heatwhisper/registers/save", {{"addrs", "49999"}}) == 400);
+    assert(picker.post("/heatwhisper/registers/save", {{"addrs", "40004:bad"}}) == 400);
+  }
+
+  printf("control grant harness ok\n");
+  return 0;
+}
+"""
+
+
+def _compile_and_run():
+    assert os.path.exists(GRANT_H), "components/heatwhisper/control_grant.h missing"
+    with tempfile.TemporaryDirectory() as td:
+        for rel, content in STUBS.items():
+            path = os.path.join(td, rel)
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, "w") as fh:
+                fh.write(content)
+        src = os.path.join(td, "harness.cpp")
+        exe = os.path.join(td, "harness")
+        with open(src, "w") as fh:
+            fh.write(HARNESS)
+        proc = subprocess.run(
+            ["g++", "-std=c++17", "-Wall", "-Werror", "-DUSE_NETWORK", src, "-o", exe,
+             f"-I{td}", f"-I{COMP}"], capture_output=True, text=True)
+        assert proc.returncode == 0, f"compile failed:\n{proc.stderr}"
+        proc = subprocess.run([exe], capture_output=True, text=True)
+        assert proc.returncode == 0, f"harness failed:\n{proc.stdout}\n{proc.stderr}"
+        assert "control grant harness ok" in proc.stdout
+
+
+def test_control_grant_harness():
+    _compile_and_run()
+
+
+def test_control_grant_header_has_no_esphome_deps():
+    src = open(GRANT_H).read()
+    for bad in ("UARTDevice", "ESP_LOG", "App.", "Component.h", "esphome/", "HW_FW_VERSION"):
+        assert bad not in src, f"control_grant.h must stay a pure host seam, found {bad}"
+
+
+def test_component_wires_control_authorization():
+    hdr = open(HDR).read()
+    cpp = open(CPP).read()
+    assert '#include "control_grant.h"' in hdr
+    for api in ("set_security_profile", "security_profile() const", "security_mode() const",
+                "control_enabled() const", "enable_control", "invalidate_control_grant",
+                "register_write_allowed"):
+        assert api in hdr, f"missing component API: {api}"
+    assert "SecurityProfile security_profile_{SecurityProfile::FACTORY}" in hdr
+
+    queue = hdr.split("void queue_write")[1].split("void add_sensor")[0]
+    assert "register_write_allowed(addr)" in queue
+    assert queue.index("register_write_allowed(addr)") < queue.index("writes_.enqueue(")
+
+    setup = cpp.split("void HeatWhisperComponent::setup")[1].split("static std::string hw_hex")[0]
+    assert "load_grant_()" in setup
+    mode_check = cpp.split("SecurityMode HeatWhisperComponent::security_mode")[1] \
+                       .split("bool HeatWhisperComponent::enable_control")[0]
+    assert "HW_FW_VERSION" not in mode_check  # OTA does not invalidate a matching grant
+
+    save = cpp.split("HeatWhisperPickerHandler::handle_save_")[1] \
+              .split("HeatWhisperPickerHandler::handle_mode_save_")[0]
+    assert "security_profile() == SecurityProfile::FACTORY" in save
+    assert "model_known()" in save
+    assert "parent_->meta_for" in save
+
+    announce = cpp.split("if (f[3] == 0x6D)")[1].split("} else {")[0]
+    assert "invalidate_control_grant()" in announce
+
+
+def test_startup_alarm_reset_is_authorization_gated():
+    # Task 3 gates the existing reset call; Task 5 removes it entirely.
+    hdr = open(HDR).read()
+    assert "register_write_allowed(addr)" in hdr.split("void queue_write")[1].split("void add_sensor")[0]

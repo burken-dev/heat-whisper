@@ -62,6 +62,7 @@ bool HeatWhisperComponent::save_selection(const uint16_t *addrs, uint16_t n, uin
   ESPPreferenceObject pref = global_preferences->make_preference<HeatWhisperSelection>(HW_SEL_V2_TYPE, true);
   return pref.save(&s);
 }
+static const uint32_t HW_GRANT_TYPE = 0x68776367UL;  // "hwcg": control grant only, never mode
 static const uint32_t HW_MODE_TYPE = 0x68776D6FUL;  // keep: runtime mode survives OTA
 bool HeatWhisperComponent::load_mode(HeatWhisperMode *out) {
   ESPPreferenceObject pref = global_preferences->make_preference<HeatWhisperMode>(HW_MODE_TYPE, true);
@@ -77,6 +78,94 @@ bool HeatWhisperComponent::save_mode(uint8_t mode, const char *model) {
   strncpy(m.model, model, sizeof(m.model) - 1);
   ESPPreferenceObject pref = global_preferences->make_preference<HeatWhisperMode>(HW_MODE_TYPE, true);
   return pref.save(&m);
+}
+
+void HeatWhisperComponent::load_grant_() {
+  grant_present_ = false;
+  grant_ = ControlGrant{};
+  ESPPreferenceObject pref = global_preferences->make_preference<ControlGrant>(HW_GRANT_TYPE, true);
+  ControlGrant stored{};
+  bool loaded = pref.load(&stored);
+  if (security_profile_ == SecurityProfile::FACTORY) {
+    if (loaded) invalidate_control_grant();  // factory boot persistently clears any grant
+    return;
+  }
+  if (!loaded) return;
+  if (!grant_valid(&stored)) {
+    invalidate_control_grant();  // corrupt state fails closed and is cleared
+    return;
+  }
+  if (stored.pending_reboot != 0) {
+    stored.pending_reboot = 0;  // the boot after explicit enablement consumes the flag
+    pref.save(&stored);
+  }
+  grant_ = stored;
+  grant_present_ = true;
+  // Unknown autodetect models may still announce after boot; validate known
+  // model/protocol bindings now, otherwise leave the grant for that announcement.
+  if (active_model_ != nullptr) (void) security_mode();
+}
+
+void HeatWhisperComponent::invalidate_control_grant() const {
+  grant_present_ = false;
+  grant_ = ControlGrant{};
+  ControlGrant cleared{};
+  cleared.version = 0;  // invalid on the next load; ESPHome preferences have no erase API
+  ESPPreferenceObject pref = global_preferences->make_preference<ControlGrant>(HW_GRANT_TYPE, true);
+  pref.save(&cleared);
+}
+
+SecurityMode HeatWhisperComponent::security_mode() const {
+  if (security_profile_ == SecurityProfile::FACTORY) {
+    if (grant_present_) invalidate_control_grant();
+    return SecurityMode::FACTORY;
+  }
+  if (!grant_present_) return SecurityMode::ADOPTED;
+  if (!grant_valid(&grant_)) {
+    invalidate_control_grant();
+    return SecurityMode::ADOPTED;
+  }
+  bool protocol_matches = grant_.protocol == (modbus_ ? 1u : 0u);
+  if (!protocol_matches) {
+    invalidate_control_grant();
+    return SecurityMode::ADOPTED;
+  }
+  // Autodetect may not have announced yet after OTA. Stay read-only without
+  // destroying a grant that the forthcoming announcement can still confirm.
+  if (active_model_ == nullptr) return SecurityMode::ADOPTED;
+  bool model_matches = strcmp(active_model_->name, grant_.confirmed_model) == 0;
+  if (!model_matches) {
+    invalidate_control_grant();
+    return SecurityMode::ADOPTED;
+  }
+  return effective_mode(security_profile_, &grant_, model_matches, protocol_matches);
+}
+
+bool HeatWhisperComponent::enable_control(const std::string &model, uint8_t protocol,
+                                          const std::string &firmware_confirmation) {
+  if (security_profile_ != SecurityProfile::ADOPTED) return false;
+  if (!model_known_ || active_model_ == nullptr || model != active_model_->name) return false;
+  if (model.size() >= sizeof(grant_.confirmed_model)) return false;
+  if (protocol != (modbus_ ? 1u : 0u)) return false;
+  if (firmware_confirmation != HW_FW_VERSION) return false;
+
+  ControlGrant next{};
+  next.version = kControlGrantVersion;
+  next.protocol = protocol;
+  strncpy(next.confirmed_model, model.c_str(), sizeof(next.confirmed_model) - 1);
+  next.pending_reboot = 1;  // writes stay blocked until the next boot clears this flag
+  ESPPreferenceObject pref = global_preferences->make_preference<ControlGrant>(HW_GRANT_TYPE, true);
+  if (!pref.save(&next)) return false;
+  grant_ = next;
+  grant_present_ = true;
+  return true;
+}
+
+bool HeatWhisperComponent::register_write_allowed(uint16_t addr) const {
+  if (!nibe::is_writable(addr)) return false;
+  const HwMeta *meta = meta_for(addr);
+  if (meta == nullptr) return false;
+  return can_write(security_mode(), model_known_, bus_healthy_, meta->rw);
 }
 
 // apply_runtime_mode_: flash override wins over codegen; runs before entities
@@ -238,6 +327,7 @@ void HeatWhisperComponent::setup() {
   }
   apply_runtime_mode_();
   if (!model_.empty()) activate_model_(model_);  // codegen pin or NVS override
+  load_grant_();
   if (model_known_) {
     create_entities();
   } else {
@@ -487,6 +577,7 @@ void HeatWhisperComponent::on_modbus_frame_(const uint8_t *f, size_t n) {
     uint8_t want = (uint8_t)(2 * pending_cnt_);
     if (n < (size_t) 3 + want + 2 || f[2] != want) { fail_(); return; }
     if (crc16_modbus(f, n - 2) != (uint16_t)(f[n - 2] | (f[n - 1] << 8))) { fail_(); return; }
+    bus_healthy_ = true;
     uint16_t words[2] = {0, 0};
     for (uint8_t i = 0; i < pending_cnt_ && i < 2; i++)
       words[i] = (uint16_t)((f[3 + 2 * i] << 8) | f[4 + 2 * i]);
@@ -500,6 +591,7 @@ void HeatWhisperComponent::on_modbus_frame_(const uint8_t *f, size_t n) {
   } else if (pending_fc_ == 6 || pending_fc_ == 16) {
     if (n < 8) return;
     if (crc16_modbus(f, n - 2) != (uint16_t)(f[n - 2] | (f[n - 1] << 8))) { fail_(); return; }
+    bus_healthy_ = true;
     uint16_t wire = pending_addr_ - 1;
     if (f[2] != (wire >> 8) || f[3] != (wire & 0xFF)) { fail_(); return; }
     if (!writes_.empty()) writes_.pop_sent();
@@ -508,7 +600,10 @@ void HeatWhisperComponent::on_modbus_frame_(const uint8_t *f, size_t n) {
   }
 }
 void HeatWhisperComponent::on_frame_(const uint8_t *f, uint8_t n) {
-  if (f != nullptr && f[2] == kModbus40Addr) modbus40_seen_ = true;
+  if (f != nullptr && f[2] == kModbus40Addr) {
+    modbus40_seen_ = true;
+    bus_healthy_ = true;
+  }
   if (f[2] == kModbus40Addr && f[3] == 0x69 && f[4] == 0x00) {
     if (!reads_.empty()) {
       auto r = reads_.front(); reads_.pop();
@@ -538,6 +633,7 @@ void HeatWhisperComponent::on_frame_(const uint8_t *f, uint8_t n) {
           const char *cur = active_model_ != nullptr ? active_model_->name : "";
           if (model_ != cur) {
             model_reboot_required_ = true;
+            invalidate_control_grant();
             while (!writes_.empty()) writes_.pop_failed();
             ESP_LOGW("heatwhisper", "Model changed %s -> %s; writes disabled until reboot",
                      cur, model_.c_str());
@@ -952,6 +1048,14 @@ std::string HeatWhisperPickerHandler::list_json_() const {
   return o;
 }
 void HeatWhisperPickerHandler::handle_save_(AsyncWebServerRequest *request) {
+  if (this->parent_->security_profile() == SecurityProfile::FACTORY) {
+    request->send(403, "text/plain", "factory profile: read-only");
+    return;
+  }
+  if (!this->parent_->model_known()) {
+    request->send(409, "text/plain", "unknown model: selection locked");
+    return;
+  }
   std::string s = request->hasArg("addrs") ? request->arg("addrs").c_str() : std::string();
   uint16_t addrs[HW_MAX_SELECTION];
   uint16_t count = 0;
@@ -990,6 +1094,10 @@ void HeatWhisperPickerHandler::handle_save_(AsyncWebServerRequest *request) {
   request->send(200, "text/plain", "saved,reboot");
 }
 void HeatWhisperPickerHandler::handle_mode_save_(AsyncWebServerRequest *request) {
+  if (this->parent_->security_profile() == SecurityProfile::FACTORY) {
+    request->send(403, "text/plain", "factory profile: read-only");
+    return;
+  }
   std::string mode = request->hasArg("mode") ? request->arg("mode").c_str() : std::string();
   std::string model = request->hasArg("model") ? request->arg("model").c_str() : std::string();
   if (mode == "nibe") {

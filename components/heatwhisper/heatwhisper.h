@@ -10,6 +10,7 @@
 #include "esphome/core/preferences.h"
 #include "esphome/core/application.h"
 #include "catalog.h"
+#include "control_grant.h"
 #include "nibe.h"
 #include "safety.h"
 #include "write_queue.h"
@@ -99,6 +100,10 @@ class HeatWhisperComponent : public esphome::Component, public esphome::uart::UA
       ESP_LOGW("heatwhisper", "Dropping write addr %u: model changed, reboot required", addr);
       return;
     }
+    if (!register_write_allowed(addr)) {
+      ESP_LOGW("heatwhisper", "Dropping write addr %u: control/model/bus policy rejected it", addr);
+      return;
+    }
     auto res = writes_.enqueue(addr, raw, dedupe, is_modbus_write_in_flight_());
     if (res == QueueResult::DROPPED_UNWRITABLE) {
       ESP_LOGW("heatwhisper", "Dropping sub-20000 write addr %u", addr);
@@ -127,6 +132,15 @@ class HeatWhisperComponent : public esphome::Component, public esphome::uart::UA
   const HwModel *active_model() const { return active_model_; }
   bool model_known() const { return model_known_; }
   bool model_reboot_required() const { return model_reboot_required_; }
+  void set_security_profile(SecurityProfile profile) { security_profile_ = profile; }
+  SecurityProfile security_profile() const { return security_profile_; }
+  SecurityMode security_mode() const;
+  bool control_enabled() const { return security_mode() == SecurityMode::CONTROL; }
+  bool enable_control(const std::string &model, uint8_t protocol, const std::string &firmware_confirmation);
+  void invalidate_control_grant() const;
+  bool register_write_allowed(uint16_t addr) const;
+  // shortcut: communication flag only; Task 6 adds freshness timeouts.
+  bool bus_healthy() const { return bus_healthy_; }
   virtual void on_value(uint16_t addr, float v);  // fans out to entities (Task 5)
   const std::string &get_model() const { return model_; }
   bool is_modbus() const { return modbus_; }
@@ -134,6 +148,7 @@ class HeatWhisperComponent : public esphome::Component, public esphome::uart::UA
   static uint16_t crc16_modbus(const uint8_t *d, size_t n);
  protected:
   bool activate_model_(const std::string &model);
+  void load_grant_();
   void apply_runtime_mode_();
   void on_frame_(const uint8_t *f, uint8_t n);
   void poll_one_();
@@ -161,6 +176,10 @@ class HeatWhisperComponent : public esphome::Component, public esphome::uart::UA
   const HwModel *active_model_{nullptr};  // null -> meta_for uses HW_FALLBACK_META
   bool model_known_{false};
   bool model_reboot_required_{false};  // announcement changed after creation; fail closed
+  bool bus_healthy_{false};  // shortcut: any valid pump response; Task 6 adds staleness
+  SecurityProfile security_profile_{SecurityProfile::FACTORY};
+  mutable ControlGrant grant_{};
+  mutable bool grant_present_{false};  // const security_mode() clears invalid grants lazily
   bool entities_created_{false};
   uint32_t detect_start_{0};
   std::deque<uint8_t> rx_;
