@@ -262,12 +262,24 @@ inline Application App;
 """,
     "esphome/components/web_server_base/web_server_base.h": """\
 #pragma once
+#include <cctype>
 #include <cstddef>
+#include <cstdint>
+#include <functional>
 #include <map>
 #include <string>
 #include "esphome/core/component.h"
 namespace esphome {
 enum { HTTP_GET = 1, HTTP_POST = 2 };
+class AsyncWebServerResponse {
+ public:
+  void addHeader(const char *name, const char *value) { headers_[name] = value; }
+  int code_{200};
+  std::string content_type_;
+  std::string body_;
+  std::map<std::string, std::string> headers_;
+  std::function<size_t(uint8_t *, size_t, size_t)> filler_;
+};
 class AsyncWebServerRequest {
  public:
   int method() const { return method_; }
@@ -277,12 +289,89 @@ class AsyncWebServerRequest {
     auto it = args_.find(n);
     return it != args_.end() ? it->second : std::string();
   }
-  void send(int code, const char *, const char *body) { last_code_ = code; last_body_ = body; }
+  bool hasHeader(const char *name) const { return find_header_(name) != nullptr; }
+  std::string header(const char *name) const {
+    const std::string *v = find_header_(name);
+    return v != nullptr ? *v : std::string();
+  }
+  AsyncWebServerResponse *beginResponse(int code, const char *ct, const uint8_t *data, size_t len) {
+    auto *r = new AsyncWebServerResponse();
+    r->code_ = code;
+    r->content_type_ = ct ? ct : "";
+    if (data && len) r->body_.assign(reinterpret_cast<const char *>(data), len);
+    return r;
+  }
+  AsyncWebServerResponse *beginResponse(int code, const char *ct, const char *body) {
+    auto *r = new AsyncWebServerResponse();
+    r->code_ = code;
+    r->content_type_ = ct ? ct : "";
+    if (body) r->body_ = body;
+    return r;
+  }
+  AsyncWebServerResponse *beginChunkedResponse(
+      const char *ct, std::function<size_t(uint8_t *, size_t, size_t)> cb) {
+    auto *r = new AsyncWebServerResponse();
+    r->code_ = 200;
+    r->content_type_ = ct ? ct : "";
+    r->filler_ = std::move(cb);
+    return r;
+  }
+  void send(AsyncWebServerResponse *resp) {
+    last_code_ = resp->code_;
+    last_content_type_ = resp->content_type_;
+    last_headers_ = resp->headers_;
+    last_body_.clear();
+    last_chunk_count_ = 0;
+    last_max_chunk_ = 0;
+    if (resp->filler_) {
+      uint8_t buf[1024];
+      size_t off = 0;
+      for (;;) {
+        size_t got = resp->filler_(buf, sizeof(buf), off);
+        if (got == 0) break;
+        last_chunk_count_++;
+        if (got > last_max_chunk_) last_max_chunk_ = got;
+        last_body_.append(reinterpret_cast<const char *>(buf), got);
+        off += got;
+      }
+    } else {
+      last_body_ = resp->body_;
+    }
+    delete resp;
+  }
+  void send(int code, const char *ct, const char *body) {
+    last_code_ = code;
+    last_content_type_ = ct ? ct : "";
+    last_headers_.clear();
+    last_chunk_count_ = 0;
+    last_max_chunk_ = 0;
+    last_body_ = body ? body : "";
+  }
   int method_ = HTTP_GET;
   std::string url_;
   std::map<std::string, std::string> args_;
+  std::map<std::string, std::string> headers_;
   int last_code_ = 0;
+  std::string last_content_type_;
+  std::map<std::string, std::string> last_headers_;
   std::string last_body_;
+  size_t last_chunk_count_ = 0;
+  size_t last_max_chunk_ = 0;
+ private:
+  static bool ieq_(const std::string &a, const char *b) {
+    size_t i = 0;
+    for (; b[i] && i < a.size(); i++) {
+      if (std::tolower((unsigned char) a[i]) != std::tolower((unsigned char) b[i])) return false;
+    }
+    return i == a.size() && b[i] == '\\0';
+  }
+  const std::string *find_header_(const char *name) const {
+    if (!name) return nullptr;
+    for (const auto &kv : headers_) {
+      if (ieq_(kv.first, name)) return &kv.second;
+    }
+    return nullptr;
+  }
 };
 class AsyncWebHandler {
  public:
@@ -480,6 +569,7 @@ int main() {
     AsyncWebServerRequest save_req;
     save_req.method_ = HTTP_POST;
     save_req.url_ = "/heatwhisper/registers/save";
+    save_req.headers_["X-HeatWhisper-Request"] = "1";
     save_req.args_["addrs"] = "40004";
     picker.handler.handleRequest(&save_req);
     assert(save_req.last_code_ == 409);
@@ -591,6 +681,55 @@ int main() {
     assert(App.reboot_count == 1);
     hw.loop();
     assert(App.reboot_count == 1);
+  }
+  // 11. Chunked JSON streaming, compact catalog bounds, security headers, and Picker UI v2 HTML.
+  {
+    reset_app();
+    TestHW hw;
+    hw.set_model("F750");
+    hw.setup();
+    TestPicker picker(&hw);
+
+    AsyncWebServerRequest json_req;
+    json_req.method_ = HTTP_GET;
+    json_req.url_ = "/heatwhisper/registers";
+    json_req.args_["format"] = "json";
+    picker.handler.handleRequest(&json_req);
+    assert(json_req.last_code_ == 200);
+    assert(json_req.last_content_type_ == "application/json");
+    assert(json_req.last_chunk_count_ > 1);
+    assert(json_req.last_max_chunk_ <= 1024);
+    assert(json_req.last_headers_["Cache-Control"] == "no-store");
+    assert(json_req.last_headers_["X-Content-Type-Options"] == "nosniff");
+    assert(!json_req.last_body_.empty() && json_req.last_body_.front() == '{' && json_req.last_body_.back() == '}');
+
+    std::string r40004 = json_row(json_req.last_body_, "\"a\":40004");
+    assert(r40004.find("\"min\":-500,\"max\":500,\"f\":10") != std::string::npos);
+    std::string r47011 = json_row(json_req.last_body_, "\"a\":47011");
+    assert(r47011.find("\"min\":-10,\"max\":10") != std::string::npos);
+    assert(r47011.find("\"f\":") == std::string::npos);
+    std::string r48132 = json_row(json_req.last_body_, "\"a\":48132");
+    assert(r48132.find("\"min\":") == std::string::npos);
+    assert(r48132.find("\"max\":") == std::string::npos);
+    assert(r48132.find("\"f\":") == std::string::npos);
+
+    AsyncWebServerRequest html_req;
+    html_req.method_ = HTTP_GET;
+    html_req.url_ = "/heatwhisper/registers";
+    picker.handler.handleRequest(&html_req);
+    assert(html_req.last_code_ == 200);
+    assert(html_req.last_content_type_ == "text/html");
+    assert(html_req.last_headers_["Cache-Control"] == "no-store");
+    assert(html_req.last_headers_["X-Content-Type-Options"] == "nosniff");
+    assert(html_req.last_body_.find("X-HeatWhisper-Request") != std::string::npos);
+    assert(html_req.last_body_.find("id=\"predef\"") != std::string::npos);
+    assert(html_req.last_body_.find("id=\"preopt\"") != std::string::npos);
+    assert(html_req.last_body_.find("id=\"refbtn\"") != std::string::npos);
+    assert(html_req.last_body_.find("id=\"savebar\"") != std::string::npos);
+    assert(html_req.last_body_.find("id=\"maint\"") != std::string::npos);
+    assert(html_req.last_body_.find("new Map") != std::string::npos);
+    assert(html_req.last_body_.find("NMM") != std::string::npos);
+    assert(html_req.last_body_.find("regs.find(") == std::string::npos);
   }
   printf("runtime catalog harness ok\n");
   return 0;
