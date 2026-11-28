@@ -15,7 +15,6 @@
 #include <limits>
 namespace esphome {
 namespace heatwhisper {
-static float scale(int32_t raw, int16_t f) { return f ? (float) raw / f : (float) raw; }
 static const uint32_t HW_SEL_TYPE = 0x6E696273UL;     // v1 legacy (108B): read fallback for OTA migration
 static const uint32_t HW_SEL_V2_TYPE = 0x6E696274UL;  // v2 (116B): includes per-slot ro_mask
 // Active-model selection: known names pin that model's sorted array; anything
@@ -515,34 +514,20 @@ void HeatWhisperComponent::loop() {
   while (available()) { read_byte(&b); rx_.push_back(b); }
   if (rx_.size() > 512) rx_.erase(rx_.begin(), rx_.begin() + (rx_.size() - 512));
   for (;;) {
-    if (rx_.size() >= 2 && rx_[0] == 0x06 && rx_[1] == 0x5C) rx_.erase(rx_.begin());
-    auto it = std::find(rx_.begin(), rx_.end(), 0x5C);
-    if (it == rx_.end()) { rx_.clear(); return; }
-    if (it != rx_.begin()) rx_.erase(rx_.begin(), it);
-    if (rx_.size() < 5) return;
-    if (rx_[1] != 0x00) { rx_.erase(rx_.begin()); continue; }
-    uint8_t len = rx_[4];
-    if (len > 128) {
-      ESP_LOGW("wire", "DROP LEN>128: %02X", len);
-      rx_.erase(rx_.begin());
+    std::vector<uint8_t> f;
+    uint8_t bad_len = 0, calc = 0, wire_crc = 0;
+    std::vector<uint8_t> bad_frame;
+    auto st = nibe::extract_frame(rx_, &f, &bad_len, &calc, &wire_crc, &bad_frame);
+    if (st == nibe::FrameStatus::NEED_MORE) break;
+    if (st == nibe::FrameStatus::BAD_LEN) {
+      ESP_LOGW("wire", "DROP LEN>128: %02X", bad_len);
       continue;
     }
-    if (rx_.size() < (size_t) len + 6) return;
-    std::vector<uint8_t> f(rx_.begin(), rx_.begin() + len + 6);
-    uint8_t calc = nibe::calc_crc_5c(f.data());
-    uint8_t wire_crc = f[len + 5];
-    if (calc != wire_crc && !(wire_crc == 0xC5 && calc == 0x5C)) {
-      ESP_LOGW("wire", "CRC FAIL: %s (calc=%02X wire=%02X)", hw_hex(f.data(), f.size()).c_str(), calc, wire_crc);
-      rx_.erase(rx_.begin());
+    if (st == nibe::FrameStatus::BAD_CRC) {
+      ESP_LOGW("wire", "CRC FAIL: %s (calc=%02X wire=%02X)",
+               hw_hex(bad_frame.data(), bad_frame.size()).c_str(), calc, wire_crc);
       continue;
     }
-    rx_.erase(rx_.begin(), rx_.begin() + len + 6);
-    for (size_t i = 5; i + 1 < f.size() - 1;) {  // ponytail: 5C 5C escape, backend.js:169-184
-      if (f[i] == 0x5C && f[i + 1] == 0x5C) { f.erase(f.begin() + i); f[4]--; continue; }
-      i++;
-    }
-    if (f.size() != (size_t) f[4] + 6) continue;
-    f[f[4] + 5] = nibe::calc_crc_5c(f.data());
     ESP_LOGD("wire", "RX: %s", hw_hex(f.data(), f.size()).c_str());
     on_frame_(f.data(), f.size());
   }
@@ -848,42 +833,11 @@ void HeatWhisperComponent::on_frame_(const uint8_t *f, uint8_t n) {
         }
       }
     } else {
-      bool decoded = false;
-      for (uint8_t i = 5; i + 3 < n - 1;) {
-        uint16_t addr = f[i] | ((uint16_t) f[i + 1] << 8);
-        const HwMeta *reg = meta_for(addr);
-        if (reg == nullptr) { i += 4; continue; }
-        bool wide = (reg->size == HW_U32 || reg->size == HW_S32);
-        uint8_t need = wide ? (f[3] == 0x68 ? 8 : 6) : 4;
-        if (i + need > n - 1) break;
-        float v;
-        if (!wide) {
-          uint16_t w = f[i + 2] | ((uint16_t) f[i + 3] << 8);
-          int32_t raw = w;
-          if (reg->size == HW_S8) {  // fixup matches reference
-            if (raw > 128 && raw < 32768) raw -= 256;
-            else if (raw >= 32768) raw -= 65536;
-          } else if (reg->size == HW_S16) {
-            if (w >= 32768) raw -= 65536;
-          }
-          v = scale(raw, reg->factor);
-        } else {
-          uint32_t u = (f[3] == 0x68)
-              ? ((uint32_t) f[i + 2] | ((uint32_t) f[i + 3] << 8) | ((uint32_t) f[i + 6] << 16) |
-                 ((uint32_t) f[i + 7] << 24))
-              : ((uint32_t) f[i + 4] | ((uint32_t) f[i + 5] << 8) | ((uint32_t) f[i + 2] << 16) |
-                 ((uint32_t) f[i + 3] << 24));
-          v = (reg->size == HW_S32) ? scale((int32_t) u, reg->factor)
-                                      : (reg->factor ? (float) u / reg->factor : (float) u);
-        }
-        i += need;
-        if ((reg->min != 0 || reg->max != 0) && reg->factor &&  // corrupt -> skip, matches reference
-            (v > (float) reg->max / reg->factor || v < (float) reg->min / reg->factor))
-          continue;
-        on_value(addr, v);  // ponytail: enum maps publish numeric; strings in Task 5
-        decoded = true;
+      if (nibe::decode_data_frame(
+              f, n, [this](uint16_t addr) { return this->meta_for(addr); },
+              [this](uint16_t addr, float v) { this->on_value(addr, v); })) {
+        record_bus_success_();
       }
-      if (decoded) record_bus_success_();
     }
   } else if (f[3] == 0xEE && f[2] == kModbus40Addr) {
     uint8_t r[7];

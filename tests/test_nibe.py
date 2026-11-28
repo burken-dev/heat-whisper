@@ -44,6 +44,29 @@ int main() {
   uint8_t rver[7], expver[] = {0xC0,0xEE,0x03,0xEE,0x03,0x01,0xC1};
   build_rmu_version(rver);
   assert(memcmp(rver, expver, 7) == 0);
+  // extract_frame: fused 0x06 + 5C 5C escape + C5 CRC + bad CRC + truncated
+  {
+    std::deque<uint8_t> rx = {0x06, 0x5C, 0x00, 0x20, 0x68, 0x05, 0x44, 0x9C, 0x5C, 0x5C, 0x00, 0x95};
+    std::vector<uint8_t> out;
+    assert(extract_frame(rx, &out) == FrameStatus::FRAME_OK);
+    assert(rx.empty());
+    assert(out.size() == 10 && out[4] == 4);
+    SimpleRegMeta m40004{10, 3, -500, 500};
+    int hits = 0; float val = 0;
+    bool dec = decode_data_frame(out.data(), (uint8_t) out.size(),
+                                 [&](uint16_t a) -> const SimpleRegMeta * { return a == 40004 ? &m40004 : nullptr; },
+                                 [&](uint16_t a, float v) { hits++; assert(a == 40004); val = v; });
+    assert(dec && hits == 1 && val > 9.19f && val < 9.21f);
+
+    std::deque<uint8_t> bad = {0x5C, 0x00, 0x20, 0x68, 0x04, 0x44, 0x9C, 0x7D, 0x00, 0xFF};
+    assert(extract_frame(bad, &out) == FrameStatus::BAD_CRC);
+    std::deque<uint8_t> trunc = {0x5C, 0x00, 0x20, 0x68, 0x08, 0x44, 0x9C};
+    assert(extract_frame(trunc, &out) == FrameStatus::NEED_MORE);
+    assert(trunc.size() == 7);
+    std::deque<uint8_t> overlen = {0x5C, 0x00, 0x20, 0x68, 0x81, 0x00};
+    uint8_t blen = 0;
+    assert(extract_frame(overlen, &out, &blen) == FrameStatus::BAD_LEN && blen == 0x81);
+  }
   printf("nibe harness ok\n");
   return 0;
 }
@@ -84,7 +107,9 @@ def test_heatwhisper_delegates_to_nibe():
     wq = open(os.path.join(REPO, "components", "heatwhisper", "write_queue.h")).read()
     assert '#include "nibe.h"' in h or '#include "nibe.h"' in cpp
     assert '#include "write_queue.h"' in h
-    for sym in ("nibe::calc_crc_5c", "nibe::encode_poll",
+    nibe_src = open(NIBE_H).read()
+    assert "calc_crc_5c" in nibe_src
+    for sym in ("nibe::encode_poll",
                 "nibe::encode_write", "nibe::parse_model", "nibe::is_writable",
-                "nibe::build_rmu_version"):
+                "nibe::build_rmu_version", "nibe::extract_frame", "nibe::decode_data_frame"):
         assert sym in (h + cpp + wq), f"heatwhisper must delegate to {sym}"

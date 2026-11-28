@@ -1,9 +1,14 @@
-# tests/test_nibe_replay.py — NIBE fixture schema validation and frame replay tests.
+# tests/test_nibe_replay.py — NIBE fixture schema validation and host C++ frame replay tests.
 import glob
 import json
 import os
+import subprocess
+import tempfile
+
+from tests.test_control_grant import STUBS as CONTROL_STUBS
 
 REPO = os.path.join(os.path.dirname(__file__), "..")
+COMP = os.path.join(REPO, "components", "heatwhisper")
 FIXTURE_DIR = os.path.join(REPO, "tests", "fixtures", "nibe")
 COMPAT_DOC = os.path.join(REPO, "docs", "nibe-compatibility.md")
 
@@ -46,3 +51,175 @@ def test_fixture_schemas_are_strictly_labeled():
             raw_bytes = bytes.fromhex(frame["raw"])
             assert raw_bytes
             assert isinstance(frame.get("expected"), dict)
+
+
+def test_f750_synthetic_fixture_replay():
+    fixture_path = os.path.join(FIXTURE_DIR, "f750_synthetic.json")
+    data = json.load(open(fixture_path, encoding="utf-8"))
+    assert data["origin"] == "synthetic" and data["synthetic"] is True
+
+    frames = data["frames"]
+    cpp_cases = []
+    for frame in frames:
+        raw = bytes.fromhex(frame["raw"])
+        arr = ", ".join(f"0x{b:02X}" for b in raw)
+        exp = frame["expected"]
+        tx_raw = bytes.fromhex(exp.get("tx_hex", ""))
+        tx_arr = ", ".join(f"0x{b:02X}" for b in tx_raw)
+        decoded = exp.get("decoded", [])
+        dec_addr = decoded[0]["addr"] if decoded else 0
+        dec_val = decoded[0]["value"] if decoded else 0.0
+        write_addr = exp.get("write_addr", 0)
+        write_raw = exp.get("write_raw", 0)
+        exp_model = exp.get("model", "")
+        cpp_cases.append(
+            f'    {{"{frame["name"]}", {{{arr}}}, "{exp["status"]}", "{exp_model}", '
+            f'{dec_addr}, {dec_val}f, {write_addr}, {write_raw}, {{{tx_arr}}}}}'
+        )
+
+    harness = r"""
+#include "heatwhisper.cpp"
+#include <cassert>
+#include <cmath>
+#include <cstdio>
+#include <cstring>
+#include <string>
+#include <utility>
+#include <vector>
+
+using namespace esphome;
+using namespace esphome::heatwhisper;
+
+struct TestHW : HeatWhisperComponent {
+  using HeatWhisperComponent::activate_model_;
+  using HeatWhisperComponent::rx_;
+  using HeatWhisperComponent::writes_;
+  std::vector<std::pair<uint16_t, float>> observed;
+  void on_value(uint16_t addr, float v) override {
+    observed.push_back({addr, v});
+    HeatWhisperComponent::on_value(addr, v);
+  }
+};
+
+struct FrameCase {
+  const char *name;
+  std::vector<uint8_t> raw;
+  const char *status;
+  const char *model;
+  uint16_t dec_addr;
+  float dec_val;
+  uint16_t write_addr;
+  int32_t write_raw;
+  std::vector<uint8_t> tx;
+};
+
+int main() {
+  ControlGrant g{};
+  g.version = kControlGrantVersion;
+  g.protocol = 0;
+  std::strncpy(g.confirmed_model, "F750", sizeof(g.confirmed_model) - 1);
+  global_preferences->make_preference<ControlGrant>(HW_GRANT_TYPE, true).save(&g);
+
+  TestHW hw;
+  hw.set_api_provisioned_for_test(true);
+  hw.set_model("F750");
+  hw.setup();
+
+  std::vector<FrameCase> cases = {
+""" + ",\n".join(cpp_cases) + r"""
+  };
+
+  for (const auto &c : cases) {
+    stub_rx_bytes = c.raw;
+    stub_tx_bytes.clear();
+    hw.observed.clear();
+
+    if (c.write_addr != 0) {
+      hw.queue_write(c.write_addr, c.write_raw);
+      assert(hw.writes_.size() == 1);
+    }
+
+    // Verify extract_frame contract directly on bad/truncated status cases too.
+    if (std::string(c.status) != "FRAME_OK") {
+      std::deque<uint8_t> dq(c.raw.begin(), c.raw.end());
+      std::vector<uint8_t> parsed;
+      auto st = nibe::extract_frame(dq, &parsed);
+      if (std::string(c.status) == "BAD_CRC") assert(st == nibe::FrameStatus::BAD_CRC);
+      if (std::string(c.status) == "NEED_MORE") assert(st == nibe::FrameStatus::NEED_MORE);
+    }
+
+    hw.loop();
+    assert(stub_tx_bytes == c.tx);
+    if (c.model[0] != '\0') assert(hw.get_model() == c.model);
+    if (c.dec_addr != 0) {
+      assert(hw.observed.size() == 1);
+      assert(hw.observed[0].first == c.dec_addr);
+      assert(std::fabs(hw.observed[0].second - c.dec_val) < 0.01f);
+    }
+    if (std::string(c.status) != "FRAME_OK") {
+      assert(hw.observed.empty());
+      assert(stub_tx_bytes.empty());  // never send unsolicited NACK or stray bytes
+    }
+    hw.rx_.clear();
+  }
+
+  // Outside a 0x6B write slot, queued writes stay buffered (never spontaneously TX'd).
+  hw.queue_write(47011, 6);
+  stub_rx_bytes = {0x5C, 0x00, 0x20, 0x68, 0x04, 0x44, 0x9C, 0x7D, 0x00, 0xE9};
+  stub_tx_bytes.clear();
+  hw.loop();
+  assert(stub_tx_bytes == std::vector<uint8_t>{0x06});  // ACK only, not write frame
+  assert(hw.writes_.size() == 1);
+
+  printf("nibe replay harness ok\n");
+  return 0;
+}
+"""
+
+    stubs = dict(CONTROL_STUBS)
+    stubs["esphome/components/uart/uart.h"] = """\
+#pragma once
+#include <cstddef>
+#include <cstdint>
+#include <vector>
+#include "esphome/core/hal.h"
+namespace esphome {
+inline std::vector<uint8_t> stub_rx_bytes;
+inline std::vector<uint8_t> stub_tx_bytes;
+namespace uart {
+class UARTDevice {
+ public:
+  virtual ~UARTDevice() = default;
+  void write_array(const uint8_t *data, size_t len) {
+    stub_tx_bytes.insert(stub_tx_bytes.end(), data, data + len);
+  }
+  void flush() {}
+  int available() { return stub_rx_bytes.empty() ? 0 : (int) stub_rx_bytes.size(); }
+  bool read_byte(uint8_t *b) {
+    if (stub_rx_bytes.empty()) return false;
+    *b = stub_rx_bytes.front();
+    stub_rx_bytes.erase(stub_rx_bytes.begin());
+    return true;
+  }
+};
+}  // namespace uart
+}  // namespace esphome
+"""
+    with tempfile.TemporaryDirectory() as td:
+        for rel, content in stubs.items():
+            path = os.path.join(td, rel)
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, "w") as fh:
+                fh.write(content)
+        src = os.path.join(td, "harness.cpp")
+        exe = os.path.join(td, "harness")
+        with open(src, "w") as fh:
+            fh.write(harness)
+        proc = subprocess.run(
+            ["g++", "-std=c++17", "-Wall", "-Werror", "-DUSE_NETWORK", src, "-o", exe,
+             f"-I{td}", f"-I{COMP}"],
+            capture_output=True, text=True)
+        assert proc.returncode == 0, f"compile failed:\n{proc.stderr}"
+        proc = subprocess.run([exe], capture_output=True, text=True)
+        assert proc.returncode == 0, f"harness failed:\n{proc.stdout}\n{proc.stderr}"
+        assert "nibe replay harness ok" in proc.stdout
