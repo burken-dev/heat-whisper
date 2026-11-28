@@ -158,14 +158,25 @@ bool HeatWhisperComponent::enable_control(const std::string &model, uint8_t prot
   if (!pref.save(&next)) return false;
   grant_ = next;
   grant_present_ = true;
+  while (!writes_.empty()) writes_.pop_failed();  // pending reboot revokes queued writes
   return true;
+}
+
+void HeatWhisperComponent::record_bus_success_() {
+  bus_seen_ = true;
+  last_bus_success_ms_ = millis();
+}
+
+bool HeatWhisperComponent::bus_healthy() const {
+  uint32_t timeout = modbus_ ? kModbusStaleMs : kNibeStaleMs;
+  return bus_seen_ && millis() - last_bus_success_ms_ < timeout;
 }
 
 bool HeatWhisperComponent::register_write_allowed(uint16_t addr) const {
   if (!nibe::is_writable(addr)) return false;
   const HwMeta *meta = meta_for(addr);
   if (meta == nullptr) return false;
-  return can_write(security_mode(), model_known_, bus_healthy_, meta->rw);
+  return can_write(security_mode(), model_known_, bus_healthy(), meta->rw);
 }
 
 // apply_runtime_mode_: flash override wins over codegen; runs before entities
@@ -577,7 +588,7 @@ void HeatWhisperComponent::on_modbus_frame_(const uint8_t *f, size_t n) {
     uint8_t want = (uint8_t)(2 * pending_cnt_);
     if (n < (size_t) 3 + want + 2 || f[2] != want) { fail_(); return; }
     if (crc16_modbus(f, n - 2) != (uint16_t)(f[n - 2] | (f[n - 1] << 8))) { fail_(); return; }
-    bus_healthy_ = true;
+    record_bus_success_();
     uint16_t words[2] = {0, 0};
     for (uint8_t i = 0; i < pending_cnt_ && i < 2; i++)
       words[i] = (uint16_t)((f[3 + 2 * i] << 8) | f[4 + 2 * i]);
@@ -591,7 +602,7 @@ void HeatWhisperComponent::on_modbus_frame_(const uint8_t *f, size_t n) {
   } else if (pending_fc_ == 6 || pending_fc_ == 16) {
     if (n < 8) return;
     if (crc16_modbus(f, n - 2) != (uint16_t)(f[n - 2] | (f[n - 1] << 8))) { fail_(); return; }
-    bus_healthy_ = true;
+    record_bus_success_();
     uint16_t wire = pending_addr_ - 1;
     if (f[2] != (wire >> 8) || f[3] != (wire & 0xFF)) { fail_(); return; }
     if (!writes_.empty()) writes_.pop_sent();
@@ -602,7 +613,7 @@ void HeatWhisperComponent::on_modbus_frame_(const uint8_t *f, size_t n) {
 void HeatWhisperComponent::on_frame_(const uint8_t *f, uint8_t n) {
   if (f != nullptr && f[2] == kModbus40Addr) {
     modbus40_seen_ = true;
-    bus_healthy_ = true;
+    record_bus_success_();
   }
   if (f[2] == kModbus40Addr && f[3] == 0x69 && f[4] == 0x00) {
     if (!reads_.empty()) {
@@ -1096,6 +1107,10 @@ void HeatWhisperPickerHandler::handle_save_(AsyncWebServerRequest *request) {
 void HeatWhisperPickerHandler::handle_mode_save_(AsyncWebServerRequest *request) {
   if (this->parent_->security_profile() == SecurityProfile::FACTORY) {
     request->send(403, "text/plain", "factory profile: read-only");
+    return;
+  }
+  if (!this->parent_->model_known()) {
+    request->send(409, "text/plain", "unknown model: mode change locked");
     return;
   }
   std::string mode = request->hasArg("mode") ? request->arg("mode").c_str() : std::string();

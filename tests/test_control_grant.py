@@ -68,7 +68,6 @@ using namespace esphome::heatwhisper;
 
 struct TestHW : HeatWhisperComponent {
   using HeatWhisperComponent::activate_model_;
-  using HeatWhisperComponent::bus_healthy_;
   using HeatWhisperComponent::entities_created_;
   using HeatWhisperComponent::modbus_;
   using HeatWhisperComponent::on_frame_;
@@ -298,6 +297,15 @@ int main() {
     assert(!hw.register_write_allowed(10001));  // wire-level read-only range
     hw.queue_write(47011, 5);
     assert(hw.writes_.size() == 1 && hw.writes_.front().addr == 47011);
+    hw.writes_.pop_sent();
+
+    stub_millis = 119999;
+    assert(hw.bus_healthy());  // NIBE timeout is 120000 ms
+    stub_millis = 120000;
+    assert(!hw.bus_healthy());  // age at the timeout is stale
+    assert(!hw.register_write_allowed(47011));
+    hw.queue_write(47011, 9);
+    assert(hw.writes_.empty());
 
     assert(!hw.activate_model_("NoSuchModel"));
     assert(!hw.model_known());
@@ -336,6 +344,15 @@ int main() {
     assert(modbus.register_write_allowed(47011));
     modbus.queue_write(47011, 5);
     assert(modbus.writes_.size() == 1);
+    modbus.writes_.pop_sent();
+
+    stub_millis = 29999;
+    assert(modbus.bus_healthy());  // Modbus timeout is 30000 ms
+    stub_millis = 30000;
+    assert(!modbus.bus_healthy());
+    assert(!modbus.register_write_allowed(47011));
+    modbus.queue_write(47011, 9);
+    assert(modbus.writes_.empty());
   }
 
   // 8. enable_control validates active model, protocol, and exact firmware;
@@ -386,6 +403,26 @@ int main() {
     assert(!unknown.enable_control("F750", 0, HW_FW_VERSION));
   }
 
+  // 8b. Re-enabling control revokes writes queued under the previous grant.
+  {
+    reset_all();
+    store_grant(valid_grant());
+    TestHW hw;
+    hw.set_security_profile(SecurityProfile::ADOPTED);
+    hw.set_model("F750");
+    hw.setup();
+    hear_model(hw, "F750");
+    hw.queue_write(47011, 5);
+    assert(hw.writes_.size() == 1);
+
+    assert(hw.enable_control("F750", 0, HW_FW_VERSION));
+    assert(stored_grant().pending_reboot == 1);
+    assert(hw.security_mode() == SecurityMode::ADOPTED);
+    assert(hw.writes_.empty());  // the pending-reboot grant revokes queued writes
+    hw.queue_write(47011, 9);
+    assert(hw.writes_.empty());
+  }
+
   // 9. Picker mutation is device-gated: factory denied; unknown model locked;
   //    adopted selection still validates every address against active metadata.
   {
@@ -403,7 +440,8 @@ int main() {
     unknown.setup();
     TestPicker unknown_picker(&unknown);
     assert(unknown_picker.post("/heatwhisper/registers/save", {{"addrs", "40004"}}) == 409);
-    assert(unknown_picker.post("/heatwhisper/registers/mode", {{"mode", "nibe"}, {"model", "F750"}}) == 200);
+    assert(unknown_picker.post("/heatwhisper/registers/mode", {{"mode", "nibe"}, {"model", "F750"}}) == 409);
+    assert(unknown_picker.post("/heatwhisper/registers/mode", {{"mode", "modbus"}, {"model", "F750"}}) == 409);
 
     reset_all();
     TestHW adopted;
