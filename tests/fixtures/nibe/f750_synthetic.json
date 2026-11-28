@@ -1,0 +1,119 @@
+{
+  "origin": "synthetic",
+  "synthetic": true,
+  "description": "Synthetic NIBE F750 RS485 frame replay vectors (not field hardware proof).",
+  "model": "F750",
+  "board": "host-synthetic",
+  "pump_firmware": "synthetic",
+  "heatwhisper_version": "p1-synthetic",
+  "frames": [
+    {
+      "name": "announce_f750",
+      "direction": "pump_to_bridge",
+      "raw": "5C 00 20 6D 08 00 01 02 46 37 35 30 20 12",
+      "expected": {
+        "status": "FRAME_OK",
+        "model": "F750",
+        "tx_hex": "06"
+      }
+    },
+    {
+      "name": "read_0x68_bt1_outdoor",
+      "direction": "pump_to_bridge",
+      "raw": "5C 00 20 68 04 44 9C 7D 00 E9",
+      "expected": {
+        "status": "FRAME_OK",
+        "decoded": [{"addr": 40004, "value": 12.5}],
+        "tx_hex": "06"
+      }
+    },
+    {
+      "name": "read_0x68_escaped_5c5c",
+      "direction": "pump_to_bridge",
+      "raw": "5C 00 20 68 05 44 9C 5C 5C 00 95",
+      "expected": {
+        "status": "FRAME_OK",
+        "decoded": [{"addr": 40004, "value": 9.2}],
+        "tx_hex": "06"
+      }
+    },
+    {
+      "name": "read_0x68_fused_leading_06",
+      "direction": "pump_to_bridge",
+      "raw": "06 5C 00 20 68 04 44 9C D2 00 46",
+      "expected": {
+        "status": "FRAME_OK",
+        "decoded": [{"addr": 40004, "value": 21.0}],
+        "tx_hex": "06"
+      }
+    },
+    {
+      "name": "read_0x68_c5_crc_quirk",
+      "direction": "pump_to_bridge",
+      "raw": "5C 00 20 68 04 44 9C C8 00 C5",
+      "expected": {
+        "status": "FRAME_OK",
+        "decoded": [{"addr": 40004, "value": 20.0}],
+        "tx_hex": "06"
+      }
+    },
+    {
+      "name": "read_0x6a_supply_s1",
+      "direction": "pump_to_bridge",
+      "raw": "5C 00 20 6A 04 48 9C 38 01 A3",
+      "expected": {
+        "status": "FRAME_OK",
+        "decoded": [{"addr": 40008, "value": 31.2}],
+        "tx_hex": "06"
+      }
+    },
+    {
+      "name": "read_0x62_return_temp",
+      "direction": "pump_to_bridge",
+      "raw": "5C 00 20 62 04 4C 9C FA 00 6C",
+      "expected": {
+        "status": "FRAME_OK",
+        "decoded": [{"addr": 40012, "value": 25.0}],
+        "tx_hex": "06"
+      }
+    },
+    {
+      "name": "write_slot_0x6b_authorized",
+      "direction": "pump_to_bridge",
+      "raw": "5C 00 20 6B 00 4B",
+      "expected": {
+        "status": "FRAME_OK",
+        "write_addr": 47011,
+        "write_raw": 5,
+        "tx_hex": "C0 6B 06 A3 B7 05 00 00 00 BC"
+      }
+    },
+    {
+      "name": "accessory_version_0xee",
+      "direction": "pump_to_bridge",
+      "raw": "5C 00 20 EE 00 CE",
+      "expected": {
+        "status": "FRAME_OK",
+        "tx_hex": "C0 EE 03 EE 03 01 C1"
+      }
+    },
+    {
+      "name": "bad_checksum_silent_reject",
+      "direction": "pump_to_bridge",
+      "raw": "5C 00 20 68 04 44 9C 7D 00 FF",
+      "expected": {
+        "status": "BAD_CRC",
+        "tx_hex": ""
+      }
+    },
+    {
+      "name": "truncated_frame_buffered",
+      "direction": "pump_to_bridge",
+      "raw": "5C 00 20 68 08 44 9C",
+      "expected": {
+        "status": "NEED_MORE",
+        "tx_hex": ""
+      }
+    }
+  ]
+}
