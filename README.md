@@ -11,9 +11,9 @@ The project is based on ESPHome and emulates Nibe's own Modbus 40-unit by commun
 HeatWhisper is a zero-logic local bridge designed to plug directly into external energy optimizers and smart home platforms:
 
 - **[Home Assistant](https://www.home-assistant.io/)** — Native [ESPHome](https://esphome.io/) API with zero-config discovery and automatic per-device Noise encryption.
-- **[EnergyWizard](https://github.com/murre87/energywizard)** — Can consume the model-supported default sensors; using `curve_offset: number.heatwhisper_heat_offset_s1` requires CONTROL mode and an explicit writable selection.
-- **[EffektGuard](https://github.com/enoch85/EffektGuard)** — Can consume the default outdoor, supply, return, room, degree-minute, electrical-addition, and priority sensors; offset control requires explicit opt-in.
-- **[EMHASS](https://github.com/davidusb-geek/emhass)** — Expose temperature/power sensors by default; automate heat offset, hot water comfort mode, or additive heating only after HA pairing and CONTROL enablement.
+- **[EnergyWizard](https://github.com/murre87/energywizard)** ([setup guide](docs/integrations/energywizard.md)) — Can consume the model-supported default sensors; using `curve_offset: number.heatwhisper_heat_offset_s1` requires CONTROL mode and an explicit writable selection.
+- **[EffektGuard](https://github.com/enoch85/EffektGuard)** ([setup guide](docs/integrations/effektguard.md)) — Can consume the default outdoor, supply, return, room, degree-minute, electrical-addition, and priority sensors; offset control requires explicit opt-in.
+- **[EMHASS](https://github.com/davidusb-geek/emhass)** ([setup guide](docs/integrations/emhass.md)) — Expose temperature/power sensors by default; automate heat offset, hot water comfort mode, or additive heating only after HA pairing and CONTROL enablement.
 - **[MQTT](https://mqtt.org/) / [Node-RED](https://nodered.org/)** — Opt-in MQTT broker support in `packages/base.yaml` with automatic Home Assistant discovery and per-entity state topics.
 
 **EEPROM protection:** HeatWhisper deduplicates no-op writes (comparing against the pump's last known register state) and coalesces rapid pending updates in firmware, protecting your NIBE EEPROM when external optimizers resend identical setpoints on 1–5 minute loops.
