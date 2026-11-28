@@ -44,3 +44,15 @@ def test_beta_on_bump_workflow_contract():
     assert "scripts/release.sh beta auto" in yml
     assert 'gh workflow run build.yml --ref "$TAG"' in yml
 
+
+
+def test_installed_esphome_matches_pin():
+    # Fail fast on env drift (e.g. local 2026.9.0 vs pinned 2026.11.0), which
+    # otherwise surfaces as cryptic `esphome config` crashes in security tests.
+    from importlib.metadata import version
+
+    pin = _read("requirements.txt").strip().split("==")[1]
+    assert version("esphome") == pin, (
+        f"installed ESPHome {version('esphome')} != pinned {pin}; "
+        "run: pip install -r requirements.txt"
+    )
