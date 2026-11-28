@@ -127,7 +127,7 @@ Defaults contain up to 17 model-supported registers, but every default is a sens
 
 Registers are categorized into four safety tiers (`Read-only`, `Control`, `Installer`, and `High Risk`). `Installer` and `High Risk` registers are hidden behind an opt-in checkbox by default (unless already enabled or matched by an exact 4–5 digit register search), and enabling any writable `Installer`, `High Risk`, or unclamped (`No range`) register shows one summary confirmation on Save. Any `R/W` register can also be toggled to **Read-only (sensor)** in the picker so you can monitor it in Home Assistant without exposing write controls; registers missing catalog `min`/`max` bounds default to Read-only and fall back to integer type bounds if explicitly made writable.
 
-The page also holds the other runtime settings (all saved to flash, reboot to apply): NIBE model pin / Autodetect, Modbus-RTU setup (see below), **Disable Pump Control**, and `Reset pump alarm`. Alarm reset is explicit, writes `1` to `45171` without deduplication, and is available in **CONTROL + native NIBE (protocol 0) only** with a healthy bus. Startup never resets alarms automatically.
+The page also holds the other runtime settings (all saved to flash, reboot to apply): NIBE model pin / Autodetect, Modbus-RTU setup (see below), **Disable Pump Control**, and `Reset pump alarm`. Alarm reset is explicit, writes `1` to `45171` without deduplication, and is available in **CONTROL + native NIBE (protocol 0) only** with a healthy bus. Startup never resets alarms automatically, except a one-shot reset after a firmware update when the live alarm reads exactly `251` (Modbus comm loss).
 
 ### Security, Hardening & Support Policy
 
@@ -181,7 +181,7 @@ Created at first boot (**up to 17 registers** supported by the active model, all
 | `Log Level` | `select.heatwhisper_log_level` | config `select` | Runtime ESPHome log level |
 | `Unlock Register Picker` | `switch.heatwhisper_unlock_register_picker` | config `switch` | Opens port-80 picker edits for 15 minutes (`CLAIMED` / `CONTROL` only) |
 | `Restart HeatWhisper` | `button.heatwhisper_restart_heatwhisper` | config `button` | Reboots the bridge (over encrypted HA API) |
-| `Reset Heat Pump Alarm` | `button.heatwhisper_reset_heat_pump_alarm` | config `button` | **CONTROL + native NIBE (protocol 0) only**, healthy bus required; writes `1` to `45171` without deduplication. Never sent automatically at startup. |
+| `Reset Heat Pump Alarm` | `button.heatwhisper_reset_heat_pump_alarm` | config `button` | **CONTROL + native NIBE (protocol 0) only**, healthy bus required; writes `1` to `45171` without deduplication. No automatic reset at startup, except a one-shot reset after a firmware update when the live alarm reads exactly `251`. |
 | `Firmware Update` | `update.heatwhisper_firmware_update` | `update` | Universal ESP32/S3: manual public HTTPS manifest (triggered via encrypted HA API). `security_hardened` uses encrypted native OTA; Pico W uses manual `.uf2`. |
 
 Smart-control recipe (only after CONTROL is enabled and these rows are explicitly saved as writable): cheap/solar surplus → raise `47011` (`+2`…`+3`) and set `47041` = `Luxury`, ensure `47371`/`47370` = ON; expensive → lower `47011`, set `47041` = `Eco`, set `47370` = OFF. Prefer `number.heatwhisper_heat_offset_s1` (`47011`) over raw `43005` writes; `43005` stays a sensor unless explicitly opted in.

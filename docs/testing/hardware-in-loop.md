@@ -37,7 +37,7 @@ Run this manual physical checklist before marking any model/controller/firmware 
    - Reconnect RS485 and verify telemetry recovers immediately — even when the pump reports the exact same value as before the outage.
 7. **Device restart & Alarm 251 observation:**
    - Press **Restart HeatWhisper** while leaving pump powered. Verify no unsolicited alarm reset (`45171`) or stray NACK (`0x15`) disturbs the bus.
-   - Confirm MODBUS40 communication resumes cleanly within seconds without triggering persistent Alarm 251 (communication timeout). Note: unplugging HeatWhisper long enough triggers Alarm 251, which must clear manually or via explicit `Reset Heat Pump Alarm` button under `CONTROL`.
+   - Confirm MODBUS40 communication resumes cleanly within seconds without triggering persistent Alarm 251 (communication timeout). Note: unplugging HeatWhisper long enough triggers Alarm 251, which is cleared manually or via the explicit `Reset Heat Pump Alarm` button under `CONTROL` — except after a firmware update, where a one-shot reset fires automatically when the live alarm reads exactly 251.
 8. **Recovery to native NIBE control (including USB erase/reflash):**
    - Test **Disable Pump Control** in the unlocked picker + **Restart HeatWhisper**, confirming `HeatWhisper Security Mode` returns to `claimed` and all writable controls revert to read-only sensors.
    - Confirm full factory/recovery path: plug USB-C and erase/reflash (or clear flash) to reset API Noise key and Wi-Fi credentials cleanly.

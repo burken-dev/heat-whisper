@@ -195,7 +195,7 @@ class HeatWhisperComponent : public esphome::Component, public esphome::uart::UA
   }
   void set_ota_upload_unlocked(bool unlocked);
   void request_ota_relock() { ota_relock_pending_.store(true); }
-  void schedule_ota_reboot() { ota_reboot_pending_.store(true); }
+  void schedule_ota_reboot();
   void invalidate_control_grant() const;
   void revoke_control_grant();
   bool register_write_allowed(uint16_t addr) const;
@@ -256,6 +256,11 @@ class HeatWhisperComponent : public esphome::Component, public esphome::uart::UA
   std::atomic<bool> ota_reboot_pending_{false};
   bool ota_reboot_armed_{false};
   uint32_t ota_reboot_arm_ms_{0};
+  void load_ota_alarm_flag_();
+  bool consume_ota_alarm_flag_();
+  void maybe_reset_ota_alarm_();
+  bool ota_alarm_reset_pending_{false};
+  int32_t last_alarm_raw_{-1};
   bool pending_model_reboot_{false};
   uint32_t model_detected_ms_{0};
   mutable ControlGrant grant_{};
