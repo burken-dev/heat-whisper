@@ -11,9 +11,9 @@ The project is based on ESPHome and emulates Nibe's own Modbus 40-unit by commun
 HeatWhisper is a zero-logic local bridge designed to plug directly into external energy optimizers and smart home platforms:
 
 - **[Home Assistant](https://www.home-assistant.io/)** — Native [ESPHome](https://esphome.io/) API with zero-config discovery.
-- **[EnergyWizard](https://github.com/murre87/energywizard)** — Ready out of the box with the 17 default entities (set `curve_offset: number.heatwhisper_heat_offset_s1`, plus outdoor, supply, return, room, and hot-water sensors).
-- **[EffektGuard](https://github.com/enoch85/EffektGuard)** — Works directly against the default outdoor, supply, return, room, degree-minute, electrical-addition, priority, and offset entities.
-- **[EMHASS](https://github.com/davidusb-geek/emhass)** — Expose temperature/power sensors and automate heat offset, hot water comfort mode, or additive heating schedules.
+- **[EnergyWizard](https://github.com/murre87/energywizard)** — Can consume the model-supported default sensors; using `curve_offset: number.heatwhisper_heat_offset_s1` requires adopted CONTROL mode and an explicit writable selection.
+- **[EffektGuard](https://github.com/enoch85/EffektGuard)** — Can consume the default outdoor, supply, return, room, degree-minute, electrical-addition, and priority sensors; offset control requires explicit opt-in.
+- **[EMHASS](https://github.com/davidusb-geek/emhass)** — Expose temperature/power sensors by default; automate heat offset, hot water comfort mode, or additive heating only after adoption and CONTROL enablement.
 - **[MQTT](https://mqtt.org/) / [Node-RED](https://nodered.org/)** — Opt-in MQTT broker support in `packages/base.yaml` with automatic Home Assistant discovery and per-entity state topics.
 
 **EEPROM protection:** HeatWhisper deduplicates no-op writes (comparing against the pump's last known register state) and coalesces rapid pending updates in firmware, protecting your NIBE EEPROM when external optimizers resend identical setpoints on 1–5 minute loops.
@@ -42,7 +42,7 @@ For other ESP32-boards or Raspberry pi pico W you need to get a RS485 HAT as wel
 
 Brand: **NIBE** F-series.
 
-Auto-detected from the pump's announcement frame — no model setting needed. If your model is not listed, the bridge still runs with a generic register set.
+Auto-detected from the pump's announcement frame — no model setting needed. If your model is not listed, the bridge still runs with ten conservative default sensors and no writable controls.
 
 | Family | Models |
 |---|---|
@@ -78,9 +78,9 @@ Optional `flow_control_pin` under `heatwhisper:` (e.g. GPIO18) for DIY transceiv
 
 ### 1. Flash from the browser
 
-Go to the GitHub Pages flasher [Stable](https://burken-dev.github.io/heat-whisper/) or [Beta](https://burken-dev.github.io/heat-whisper/beta/), connect to the board using USB and click "Connect". The manifest picks ESP32 vs ESP32-S3 automatically. After flashing, click **Configure Wi-Fi** (Improv over USB). Skipped it? Join the fallback AP `HeatWhisper` (password `heatwhisper01`) and pick your network in the captive portal.
+Go to the GitHub Pages flasher [Stable](https://burken-dev.github.io/heat-whisper/) or [Beta](https://burken-dev.github.io/heat-whisper/beta/), connect to the board using USB and click "Connect". The manifest picks ESP32 vs ESP32-S3 automatically. After flashing, click **Configure Wi-Fi** (Improv over USB). Factory firmware has no fallback AP or captive portal; if Wi-Fi setup is skipped, repeat Improv over USB.
 
-Local build instead: `esphome run heatwhisper_esp32_s3_rs485.yaml` (or `heatwhisper_esp32.yaml`). No `secrets.yaml` needed — the factory image ships open (no API key, no OTA/web passwords) so HA can discover it. Add passwords after adoption (see Hardening).
+Local build instead: `esphome run heatwhisper_esp32_s3_rs485.yaml` (or `heatwhisper_esp32.yaml`). No `secrets.yaml` needed — the factory image has a plaintext, read-only native API and unauthenticated diagnostics web UI so Home Assistant can discover it. It has no network firmware upload, restart/factory-reset controls, or pump writes. Adopt over USB before enabling authenticated administration or control (see Hardening).
 
 ### 2. Wire it up
 
@@ -110,24 +110,31 @@ Using another NIBE model (`F1145`, `F1245`, `F1345`, `VVM`, etc.)? Check the MOD
 
 ### 3. Add it to Home Assistant
 
-Settings → Devices & Services → ESPHome — the node appears automatically (no API key on factory image). Click Add. The pump model is autodetected from its announcement (`Heat Pump Model` sensor, empty until first heard) — no model setting, no Modbus vs NIBE choice for NIBE pumps.
+Settings → Devices & Services → ESPHome — the node appears automatically (no API key on the factory image). Click Add. Factory devices are always read-only; adopted devices expose telemetry only until a control grant is explicitly enabled and the device is rebooted. The pump model is autodetected from its announcement (`Heat Pump Model` sensor, empty until first heard) — no model setting or Modbus vs NIBE choice is needed for NIBE pumps.
 
 **Caveat:** Don't get greedy with settings and changing them to new values too often! Think hours instead of minutes when creating your logic to not wear out the EEPROM in the Nibe. (Repeated identical writes are automatically deduplicated in firmware.)
 
 ### 4. Pick registers
 
-1. Open `http://<node>/heatwhisper/registers`, check what to expose (max 50), save, reboot (via the ESPHome restart button).
-2. The selection is stored in flash and survives OTA. Fewer registers = faster poll cycle, so enable only what you need.
+1. Adopt the device over USB and sign in to `http://<node>/heatwhisper/registers` with the digest web password.
+2. Check what to expose (max 50), save, and reboot with the adopted **Restart HeatWhisper** entity or ESPHome. The selection is stored in flash and survives OTA; entries absent from the active model are skipped on load.
+3. To expose writable entities, explicitly enable CONTROL for the confirmed NIBE model/protocol and firmware, then reboot again. The full command and recovery flow are in [NIBE security migration](docs/nibe-security-migration.md).
 
-Registers are categorized into four safety tiers (`Read-only`, `Control`, `Installer`, and `High Risk`). `Installer` and `High Risk` registers are hidden behind an opt-in checkbox by default (unless already enabled or matched by an exact 4–5 digit register search), and enabling any writable `Installer`, `High Risk`, or unclamped (`No range`) register shows one summary confirmation on Save. Any `R/W` register can also be toggled to **Read-only (sensor)** in the picker so you can monitor it in Home Assistant without exposing write controls; registers missing catalog `min`/`max` bounds default to Read-only and fall back to integer type bounds if explicitly made writable.
+Defaults contain up to 17 model-supported registers, but every default is a sensor in factory and adopted modes. Even in CONTROL mode, default control-capable registers remain sensors unless a saved selection explicitly enables them. Register `43005` (degree minutes) requires an explicit v2 opt-in; legacy v1 selections keep it read-only.
 
-The page also holds the other runtime settings (all saved to flash, reboot to apply): NIBE model pin / Autodetect (pins the catalog filter until the next pump announcement overwrites it), Modbus-RTU setup (see below), and a `Reset pump alarm` button (writes 1 to 45171 — NIBE models only).
+Registers are categorized into four safety tiers (`Read-only`, `Control`, `Installer`, and `High Risk`). `Installer` and `High Risk` registers are hidden behind an opt-in checkbox by default (unless already enabled or matched by an exact 4–5 digit register search), and enabling any writable `Installer`, `High Risk`, or unclamped (`No range`) register shows one summary confirmation on Save. Any `R/W` register can also be toggled to **Read-only (sensor)** in the adopted picker so you can monitor it in Home Assistant without exposing write controls; registers missing catalog `min`/`max` bounds default to Read-only and fall back to integer type bounds if explicitly made writable.
 
-Done — sensors appear in Home Assistant and writable registers appear as numbers/switches/selects.
+The page also holds the other runtime settings (all saved to flash, reboot to apply): NIBE model pin / Autodetect, Modbus-RTU setup (see below), and `Reset pump alarm`. Alarm reset is explicit, writes `1` to `45171` without deduplication, and is available in **CONTROL + NIBE only** with a healthy bus. Startup never resets alarms automatically.
 
-### Hardening (optional, after adoption)
+After adoption, sensors appear immediately; writable registers appear as numbers/switches/selects only after CONTROL is enabled, explicitly selected, and applied by reboot.
 
-Adopt in the ESPHome dashboard (`dashboard_import` is built in), then add `api` encryption, `ota` password, and `web_server` auth and reflash OTA. `secrets.yaml.example` documents the optional extras (MQTT).
+### Hardening (USB adoption, then optional pump control)
+
+Adoption is a physical USB reflash, not a network transition. In ESPHome Device Builder/dashboard, create a device-specific copy of the matching board YAML, generate unique `heatwhisper_api_key` and `heatwhisper_web_password` secrets, replace `packages/security_factory.yaml` with `packages/security_adopted.yaml`, and remove `packages/ota_update.yaml`. Flash that personalized file over USB, then remove/re-add the plaintext factory entry in Home Assistant with the new API encryption key. See [NIBE security migration](docs/nibe-security-migration.md) for exact ESP32/S3 and Pico W steps.
+
+Adopted ESP32/S3 devices use encrypted native API/OTA and digest-authenticated web administration. They have no public-manifest update entity, HTTP update component, or web upload OTA. Pico W remains manual UF2 over USB. Factory ESP32/S3 devices retain a manual public HTTPS update entity; any LAN client can trigger that factory update/reboot, and its MD5 is only a corruption check, not an authenticity guarantee.
+
+Adopted mode still denies pump writes. Enable the model/protocol-bound control grant explicitly and reboot before using writable entities or alarm reset.
 
 ### Troubleshooting
 
@@ -139,7 +146,7 @@ All three board configs (`heatwhisper_esp32.yaml`, `heatwhisper_esp32_s3_rs485.y
 
 > **Upgrading from an older ESP32-S3 or Pico W build?** Earlier releases used `heat-whisper-s3` / `heat-whisper-pico`. After updating, the mDNS hostname unifies to `heat-whisper.local`; existing Home Assistant entity IDs already stored in Home Assistant's entity registry remain intact.
 
-Created at first boot (**17 registers**; stored in NVS flash, survives OTA — devices that already saved a custom selection keep theirs):
+Created at first boot (**up to 17 registers** supported by the active model, all as sensors by default; saved selections live in NVS flash and survive OTA — devices with a saved custom selection keep their valid rows):
 
 | Register | HA Entity ID | Type / Unit | Values / Notes |
 |---|---|---|---|
@@ -149,17 +156,17 @@ Created at first boot (**17 registers**; stored in NVS flash, survives OTA — d
 | `40013` | `sensor.heatwhisper_hot_water_top_bt7` | `sensor` (`°C`) | Hot water top temperature BT7 (0.1 °C) |
 | `40014` | `sensor.heatwhisper_hot_water_bt6` | `sensor` (`°C`) | Hot water load temperature BT6 (0.1 °C) |
 | `40033` | `sensor.heatwhisper_room_temp_s1` | `sensor` (`°C`) | Room temperature BT50, climate system 1 (0.1 °C) |
-| `43005` | `number.heatwhisper_degree_minutes` | `number` | Degree minutes (`-3000`…`3000`, step `0.1`, R/W) |
+| `43005` | `sensor.heatwhisper_degree_minutes` | `sensor` | Degree minutes (`-3000`…`3000`, step `0.1`); read-only unless a saved v2 selection explicitly opts in under CONTROL |
 | `43009` | `sensor.heatwhisper_calculated_supply` | `sensor` (`°C`) | Calculated supply temperature, S1 (0.1 °C) |
 | `43084` | `sensor.heatwhisper_electrical_addition_power` | `sensor` (`kW`) | Internal electrical addition power (0.01 kW) |
 | `43086` | `sensor.heatwhisper_operating_priority` | `sensor` | Operating priority code: `10`=Off, `20`=Hot Water, `30`=Heat, `40`=Pool, `41`=Pool 2, `50`=Transfer, `60`=Cooling |
 | `45001` | `sensor.heatwhisper_alarm` | `sensor` | Active alarm code (`0` = no alarm) |
-| `47011` | `number.heatwhisper_heat_offset_s1` | `number` | Heat curve offset S1 (`-10`…`10`, step `1`, R/W) |
-| `47041` | `select.heatwhisper_hot_water_comfort_mode` | `select` | `Eco` (`0`), `Normal` (`1`), `Luxury` (`2`), `Smart` (`4`) |
-| `47370` | `switch.heatwhisper_allow_additive_heating` | `switch` | Allow additive heating (`0`/`1`) |
-| `47371` | `switch.heatwhisper_allow_heating` | `switch` | Allow heating (`0`/`1`) |
-| `47387` | `switch.heatwhisper_hot_water_production` | `switch` | Hot water production (`0`/`1`) |
-| `48132` | `select.heatwhisper_temporary_lux` | `select` | `Off` (`0`), `3h` (`1`), `6h` (`2`), `12h` (`3`), `One time` (`4`) |
+| `47011` | `sensor.heatwhisper_heat_offset_s1` | `sensor` | Heat curve offset S1 (`-10`…`10`, step `1`); number only after explicit writable selection under CONTROL |
+| `47041` | `sensor.heatwhisper_hot_water_comfort_mode` | `sensor` | `Eco` (`0`), `Normal` (`1`), `Luxury` (`2`), `Smart` (`4`); select only after explicit writable selection under CONTROL |
+| `47370` | `sensor.heatwhisper_allow_additive_heating` | `sensor` | Allow additive heating (`0`/`1`); switch only after explicit writable selection under CONTROL |
+| `47371` | `sensor.heatwhisper_allow_heating` | `sensor` | Allow heating (`0`/`1`); switch only after explicit writable selection under CONTROL |
+| `47387` | `sensor.heatwhisper_hot_water_production` | `sensor` | Hot water production (`0`/`1`); switch only after explicit writable selection under CONTROL |
+| `48132` | `sensor.heatwhisper_temporary_lux` | `sensor` | `Off` (`0`), `3h` (`1`), `6h` (`2`), `12h` (`3`), `One time` (`4`); select only after explicit writable selection under CONTROL |
 
 ### Built-in device entities
 
@@ -168,12 +175,11 @@ Created at first boot (**17 registers**; stored in NVS flash, survives OTA — d
 | `Heat Pump Model` | `sensor.heatwhisper_heat_pump_model` | diagnostic `text_sensor` | Autodetected from pump `0x6D` announcement (empty until heard) |
 | `HeatWhisper version` | `sensor.heatwhisper_heatwhisper_version` | diagnostic `text_sensor` | Firmware release tag (or `"dev"` for local builds) |
 | `Log Level` | `select.heatwhisper_log_level` | config `select` | Runtime ESPHome log level |
-| `Restart HeatWhisper` | `button.heatwhisper_restart_heatwhisper` | config `button` | Reboots the bridge |
-| `Factory Reset HeatWhisper WiFi` | `button.heatwhisper_factory_reset_heatwhisper_wifi` | config `button` | Clears Wi-Fi credentials and starts fallback AP |
-| `Reset Heat Pump Alarm` | `button.heatwhisper_reset_heat_pump_alarm` | config `button` | Writes `1` to register `45171` (always sent, not deduplicated) |
-| `Firmware Update` | `update.heatwhisper_firmware_update` | `update` | Managed OTA from release manifest (ESP32 & ESP32-S3 only; Pico W uses manual `.uf2`) |
+| `Restart HeatWhisper` | `button.heatwhisper_restart_heatwhisper` | config `button` | Adopted only; reboots the bridge |
+| `Reset Heat Pump Alarm` | `button.heatwhisper_reset_heat_pump_alarm` | config `button` | **CONTROL + NIBE only**, healthy bus required; writes `1` to `45171` without deduplication. Never sent automatically at startup. |
+| `Firmware Update` | `update.heatwhisper_firmware_update` | `update` | Factory ESP32/S3 only: manual public HTTPS manifest. Adopted ESP32/S3 uses encrypted native OTA with no public update entity; Pico W uses manual `.uf2`. |
 
-Smart-control recipe: cheap/solar surplus → raise `47011` (`+2`…`+3`) and set `47041` = `Luxury`, ensure `47371`/`47370` = ON; expensive → lower `47011`, set `47041` = `Eco`, set `47370` = OFF. Prefer `number.heatwhisper_heat_offset_s1` (`47011`) over raw `43005` writes.
+Smart-control recipe (only after adopted CONTROL is enabled and these rows are explicitly saved as writable): cheap/solar surplus → raise `47011` (`+2`…`+3`) and set `47041` = `Luxury`, ensure `47371`/`47370` = ON; expensive → lower `47011`, set `47041` = `Eco`, set `47370` = OFF. Prefer `number.heatwhisper_heat_offset_s1` (`47011`) over raw `43005` writes; `43005` stays a sensor unless explicitly opted in.
 
 ## Configuration
 
@@ -188,6 +194,12 @@ heatwhisper:
 Writes to addresses below 20000 (1xxxx range) are dropped by design.
 
 MQTT (off by default — uncomment block at bottom of `packages/base.yaml`): each entity publishes to its native state topic automatically. Optional `topic_prefix: "heatwhisper"`; HA discovery is automatic, `discovery: false` disables it.
+
+## Bus health and write status
+
+`HeatWhisper Bus Healthy`, `HeatWhisper Bus Age Seconds`, `HeatWhisper Last Write Register`, and `HeatWhisper Last Write Status` are diagnostic entities. After 120 seconds without a successful NIBE response (30 seconds for Modbus-RTU), telemetry becomes unavailable and all writes are blocked until fresh pump data returns. Controls keep their last observed value; issuing a command does not publish an optimistic value as confirmed state.
+
+Write status progresses through `pending`, `sent`, `accepted` (protocol acknowledgement where available), `confirmed`, or `failed`. `CONFIRMED` means a later readback arrived from the same register. It is not proof that the requested raw value was applied: the pump may clamp, reject, or revert a value, and the readback may differ. A sent frame or Modbus acknowledgement alone is not physical-state confirmation.
 
 ## Modbus-RTU (advanced: non-Nibe and Nibe MODBUS40)
 
@@ -226,8 +238,10 @@ CI (`.github/workflows/build.yml`): pytest → `esphome config` + `compile` all 
 
 - No values? Check wiring (try swapping A/B), check logs / `web_server` :80 (switch Log Level to DEBUG), confirm the pump port is enabled.
 - Writes ignored for addr < 20000: dropped by design, never sent.
-- `Heat Pump Model` empty: pump hasn't sent its announcement yet — wait a minute.
-- Wi-Fi wrong? Wait for the fallback AP, press Factory Reset Wi-Fi (`button`), or re-run Improv; fallback AP is `HeatWhisper` / `heatwhisper01`.
+- `Heat Pump Model` empty: pump hasn't sent its announcement yet — wait a minute. Unknown models expose only the ten read-only fallback sensors.
+- Picker says reboot required: a different model was announced after entities were created. Existing entities and picker rows stay on the frozen active model; reboot to rebuild for the newly announced model.
+- Write rejected: confirm adopted CONTROL is enabled after reboot, the row was explicitly saved as writable, the active model permits it, and `HeatWhisper Bus Healthy` is true.
+- Wi-Fi wrong? Re-run Improv over USB. Factory firmware has no fallback AP or captive portal.
 
 ## Thanks to
 This project is inspired by [NibePi](https://github.com/anerdins/nibepi). Big thanks for the register mappings and such!

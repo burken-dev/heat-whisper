@@ -1,9 +1,10 @@
 # components/heatwhisper/registers.py
 SIZE_CODES = {"u8": 0, "s8": 1, "u16": 2, "s16": 3, "u32": 4, "s32": 5}
 MAX_SELECTION = 50
-DEFAULT_ENABLED = [40004, 40008, 40012, 40013, 40014, 40033,
-                   43005, 43009, 43084, 43086, 45001,
-                   47011, 47041, 47370, 47371, 47387, 48132]
+DEFAULT_SENSORS = [40004, 40008, 40012, 40013, 40014, 40033,
+                   43009, 43084, 43086, 45001]
+DEFAULT_ENABLED = sorted(DEFAULT_SENSORS + [43005, 47011, 47041, 47370,
+                                            47371, 47387, 48132])
 
 # 2-bit safety tiers packed into HwMeta.rw (must match safety.h HwTier).
 TIER_RO = 0
@@ -127,7 +128,7 @@ def state_class_for_unit(u):
 
 
 # Conservative decode reference for HW_FALLBACK_META: F1145 ships every
-# DEFAULT_ENABLED address and its factor/size/fc/wo match the majority of the
+# DEFAULT_SENSORS address and its factor/size/fc/wo match the majority of the
 # vendored NIBE maps; unknown models decode read-only with these fields.
 FALLBACK_REFERENCE_MODEL = "F1145"
 
@@ -209,12 +210,12 @@ def generate_catalog_header(models, hints, transports=None, str_idx=None):
         mrows.append(f'{{"{m}",HW_MODEL_{want},{len(rows)}}}')
     lines.append(f"static const HwModel HW_MODELS[] = {{{','.join(mrows)}}};")
     lines.append(f"static const uint8_t HW_MODELS_N = {len(models)};")
-    # Fallback for unknown models: factory defaults forced read-only, decoded
+    # Fallback for unknown models: default sensors forced read-only, decoded
     # per the F1145 reference map; missing reference rows get conservative
     # s16/factor-1 defaults. No control hints: fallback creates sensors only.
     ref = {int(r["register"]): r for r in models.get(FALLBACK_REFERENCE_MODEL, [])}
     frows = []
-    for a in sorted(DEFAULT_ENABLED):
+    for a in sorted(DEFAULT_SENSORS):
         r = ref.get(a) or {"register": str(a), "factor": 1, "size": "s16", "mode": "R",
                            "titel": f"Register {a}", "unit": ""}
         f = list(_meta_fields(r, hints, str_idx))

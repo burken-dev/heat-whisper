@@ -15,6 +15,19 @@ Adopted has one unique API encryption key shared by the native API and native
 OTA, digest-authenticated web administration, and no public-manifest update
 path. Both profiles keep USB Improv.
 
+## Conservative entity defaults
+
+The default set contains up to 17 registers, filtered against the active model's
+own map. Missing addresses are skipped. Every default is exposed as a sensor in
+`FACTORY` and `ADOPTED`; unknown models receive only ten read-only fallback
+sensors.
+
+In `CONTROL`, default control-capable rows still remain sensors unless a saved
+selection explicitly enables them as writable. Register `43005` (degree minutes)
+requires an explicit v2 opt-in; legacy v1 selections are migrated with it
+read-only. Saved rows absent from the active model are skipped and logged, while
+valid selections and their per-row read-only choices survive OTA.
+
 ## New ESP32/S3 installation: factory first
 
 1. Flash the public factory binary for the correct board with the ESP Web Tools
@@ -111,8 +124,11 @@ After the adopted firmware boots:
 4. Verify the **Heat Pump Model** and **HeatWhisper version** diagnostic entities.
 
 Saved register selections, runtime mode, and Wi-Fi credentials remain in NVS.
-Factory reflash clears any control grant. Adopted boot preserves a valid grant
-only while its confirmed model and protocol still match.
+On load, selection rows are validated against the active model; unknown rows are
+skipped and logged, and read-only bits are compacted onto the surviving rows.
+Outside `CONTROL`, saved rows are exposed as sensors. Factory reflash clears any
+control grant. Adopted boot preserves a valid grant only while its confirmed
+model and protocol still match.
 
 ## Enable pump control
 
@@ -131,20 +147,46 @@ curl --digest -u admin \
 A successful response is `saved,reboot`. The device persists a model/protocol
 control grant with `pending_reboot=1`; it remains effectively adopted and accepts
 no pump writes until reboot. Reboot with the adopted **Restart HeatWhisper**
-entity, ESPHome, or the native API. After reboot, control-mode entities are
-created and normal model, read-only, and fresh-bus checks apply.
+entity, ESPHome, or the native API. After reboot, normal model, read-only, and
+fresh-bus checks apply. Writable entities are created only for rows that a saved
+selection explicitly enables; `43005` specifically requires a v2 opt-in.
+Defaults remain sensors.
 
 A matching grant survives adopted OTA; firmware version is not part of the grant.
 A model or protocol change invalidates it and requires explicit re-enablement.
 Factory reflash also invalidates it.
 
+## Alarm, stale bus, and model changes
+
+Alarm reset is an explicit user action in **CONTROL + NIBE only**. It requires a
+healthy bus, writes `1` to register `45171` without deduplication, and is never
+sent automatically at startup. Factory and adopted modes cannot reset alarms.
+
+After 120 seconds without a successful NIBE response (30 seconds for Modbus-RTU),
+register telemetry becomes unavailable and writes are blocked until fresh pump
+data returns. Controls retain their last observed value; a requested value is
+not published optimistically as confirmed state.
+
+`HeatWhisper Last Write Status` distinguishes `pending`, `sent`, `accepted`,
+`confirmed`, and `failed`. `CONFIRMED` means a later readback from the same
+register, not proof that the requested raw value was applied. The pump may
+clamp, reject, or revert the write, so the readback can differ. A sent frame or
+Modbus acknowledgement alone is not proof of physical state.
+
+If a different model is announced after entities are created, writes and the
+control grant are revoked immediately. Existing entities keep their frozen
+active-model metadata, and the picker labels those rows with that frozen model
+and shows that reboot is required. Repeated unknown announcements while fallback
+sensors are active do not create a permanent reboot-required state.
+
 ## Existing beta upgrade
 
 Upgrade an existing beta device through its current trusted LAN OTA path before
 adoption. Wi-Fi credentials, saved selections, and runtime mode are kept in NVS;
-the new factory image boots read-only and clears any control grant. Then perform
-the USB adoption and Home Assistant re-keying above. Do not expose the old open
-beta OTA path to an untrusted network.
+the new factory image boots read-only, exposes defaults as sensors, filters saved
+rows through the active model, and clears any control grant. Then perform the USB
+adoption and Home Assistant re-keying above. Do not expose the old open beta OTA
+path to an untrusted network.
 
 ## Adopted updates and downgrade boundary
 

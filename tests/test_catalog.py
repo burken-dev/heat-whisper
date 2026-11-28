@@ -7,7 +7,7 @@ import re
 import pytest
 
 from components.heatwhisper.registers import (
-    DEFAULT_ENABLED, MAX_SELECTION, TIER_ADVANCED, TIER_RO,
+    DEFAULT_ENABLED, DEFAULT_SENSORS, MAX_SELECTION, TIER_ADVANCED, TIER_RO,
     generate_catalog_header, normalize_model,
 )
 
@@ -84,11 +84,11 @@ def test_fallback_meta_all_readonly(real_hdr):
     rows = _rows(real_hdr, "HW_FALLBACK_META")
     assert rows, "HW_FALLBACK_META missing"
     assert all(int(r[3]) == TIER_RO for r in rows)
-    assert [int(r[0]) for r in rows] == sorted(DEFAULT_ENABLED)
-    assert f"HW_FALLBACK_META_N = {len(DEFAULT_ENABLED)}" in real_hdr
+    assert [int(r[0]) for r in rows] == sorted(DEFAULT_SENSORS)
+    assert f"HW_FALLBACK_META_N = {len(DEFAULT_SENSORS)}" in real_hdr
     # decode fields come from the documented F1145 reference, not a cross-model merge
-    r = _row(real_hdr, "HW_FALLBACK_META", 43005)
-    assert (int(r[1]), int(r[2]), int(r[4]), int(r[5])) == (10, 3, -30000, 30000)
+    r = _row(real_hdr, "HW_FALLBACK_META", 43009)
+    assert (int(r[1]), int(r[2]), int(r[4]), int(r[5])) == (10, 3, 0, 0)
     assert _row(real_hdr, "HW_FALLBACK_META", 40004)[8] == "BT1 Outdoor Temperature"
 
 
@@ -96,7 +96,7 @@ def test_fallback_without_reference_model_stays_conservative():
     hdr = generate_catalog_header({"X": [{"register": "40004", "factor": 10, "size": "s16",
                                           "mode": "R", "titel": "T", "unit": "°C"}]}, {})
     rows = _rows(hdr, "HW_FALLBACK_META")
-    assert [int(r[0]) for r in rows] == sorted(DEFAULT_ENABLED)
+    assert [int(r[0]) for r in rows] == sorted(DEFAULT_SENSORS)
     assert all(int(r[3]) == TIER_RO for r in rows)
     assert '{40004,1,3,0,0,0,3,0,"Register 40004","",0,0,0,-1,""}' in hdr
 

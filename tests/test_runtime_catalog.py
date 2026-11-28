@@ -398,7 +398,7 @@ int main() {
     hw.loop();
     assert(hw.entities_created_);
     assert(!hw.model_known());
-    assert(App.sensors.size() == HW_DEFAULTS_N);
+    assert(App.sensors.size() == 10);
     assert(App.numbers.empty() && App.switches.empty() && App.selects.empty());
   }
   // 5. Announcement before the timeout creates model entities immediately.
@@ -413,8 +413,32 @@ int main() {
     assert(hw.model_known());
     assert(hw.active_model()->meta == HW_MODEL_F750);
     assert(entity_count() == HW_DEFAULTS_N);
-    assert(!App.numbers.empty());  // F750 43005/47011 are writable -> numbers
+    assert(App.numbers.empty() && App.switches.empty() && App.selects.empty());
     assert(!hw.model_reboot_required());
+  }
+  // 5b. Defaults are filtered against each active model's own map.
+  {
+    reset_app();
+    TestHW hw;
+    hw.set_model("F1345");
+    hw.setup();
+    assert(entity_count() == 16);
+    assert(App.sensors.size() == 16);
+    assert(std::find(App.sensors.begin(), App.sensors.end(), "Supply Temp S1") == App.sensors.end());
+
+    reset_app();
+    TestHW f370;
+    f370.set_model("F370");
+    f370.setup();
+    assert(entity_count() == 16);
+    assert(std::find(App.sensors.begin(), App.sensors.end(), "Degree Minutes") == App.sensors.end());
+
+    reset_app();
+    TestHW f470;
+    f470.set_model("F470");
+    f470.setup();
+    assert(entity_count() == 16);
+    assert(std::find(App.sensors.begin(), App.sensors.end(), "Degree Minutes") == App.sensors.end());
   }
   // 6. Different announcement after creation: reboot required, writes
   //    disabled, metadata under existing entities untouched.
@@ -436,6 +460,14 @@ int main() {
     assert(hw.writes_.empty());  // queued writes dropped
     hw.queue_write(47011, 5);
     assert(hw.writes_.empty());  // new writes dropped
+    TestPicker picker(&hw);
+    std::string j = picker.list_json();
+    assert(j.find("\"model\":\"F750\"") != std::string::npos);
+    assert(j.find("\"model\":\"VVMS320\"") == std::string::npos);
+    assert(j.find("\"runtime\":{\"mode\":\"nibe\",\"model\":\"F750\"}") != std::string::npos);
+    assert(j.find("\"reboot_required\":1") != std::string::npos);
+    std::string row = json_row(j, "\"a\":40018");
+    assert(row.find("Hot Gas Temp") != std::string::npos);
   }
   // 7. Matching announcement leaves state alone.
   {
@@ -457,8 +489,13 @@ int main() {
     hw.on_frame_(f.data(), (uint8_t) f.size());
     assert(hw.entities_created_);
     assert(!hw.model_known());
-    assert(App.sensors.size() == HW_DEFAULTS_N);
+    assert(App.sensors.size() == 10);
     assert(App.numbers.empty());
+    auto again = announcement("AnotherUnknown");
+    hw.on_frame_(again.data(), (uint8_t) again.size());
+    assert(!hw.model_reboot_required());  // fallback entities still match unknown models
+    assert(hw.active_model() == nullptr);
+    assert(App.sensors.size() == 10);
   }
   // 9. Picker JSON follows the active model (member meta_for, not globals).
   {

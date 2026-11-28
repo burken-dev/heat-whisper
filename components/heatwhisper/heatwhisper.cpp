@@ -38,16 +38,39 @@ const HwMeta *HeatWhisperComponent::meta_for(uint16_t addr) const {
 }
 bool HeatWhisperComponent::load_selection(HeatWhisperSelection *out) {
   if (out == nullptr) return false;
+  auto normalize = [this](HeatWhisperSelection *selection) {
+    bool force_ro = security_mode() != SecurityMode::CONTROL;
+    uint16_t count = 0;
+    uint64_t ro_mask = 0;
+    for (uint16_t i = 0; i < selection->count; i++) {
+      uint16_t addr = selection->addrs[i];
+      if (meta_for(addr) == nullptr) {
+        ESP_LOGW("heatwhisper", "Skipping unknown saved register %u (map updated after save?)", addr);
+        continue;
+      }
+      selection->addrs[count] = addr;
+      if (force_ro || selection->is_ro(i)) ro_mask |= (uint64_t{1} << count);
+      count++;
+    }
+    selection->count = count;
+    selection->reserved = 0;
+    selection->set_ro_mask(ro_mask);
+    for (uint16_t i = count; i < HW_MAX_SELECTION; i++) selection->addrs[i] = 0;
+  };
   ESPPreferenceObject pref = global_preferences->make_preference<HeatWhisperSelection>(HW_SEL_V2_TYPE, true);
-  if (pref.load(out) && out->version == 2 && out->count <= HW_MAX_SELECTION) return true;
+  if (pref.load(out) && out->version == 2 && out->count <= HW_MAX_SELECTION) {
+    normalize(out);
+    return true;
+  }
   HeatWhisperSelectionV1 v1{};
   ESPPreferenceObject v1_pref = global_preferences->make_preference<HeatWhisperSelectionV1>(HW_SEL_TYPE, true);
   if (v1_pref.load(&v1) && v1.version == 1 && v1.count <= HW_MAX_SELECTION) {
     safety::migrate_v1_to_v2(v1, out, [this](uint16_t addr) {
       const HwMeta *m = this->meta_for(addr);
       if (m == nullptr) return false;
-      return safety::is_unclamped(addr, m->rw, m->min, m->max, m->hint_kind);
+      return addr == 43005 || safety::is_unclamped(addr, m->rw, m->min, m->max, m->hint_kind);
     });
+    normalize(out);
     return true;
   }
   return false;
@@ -295,7 +318,7 @@ void HeatWhisperComponent::create_entities() {
     n = sel.count;
   } else {
     n = std::min(HW_DEFAULTS_N, HW_MAX_SELECTION);
-    sel.set_ro_mask(0);
+    sel.set_ro_mask(~uint64_t{0});  // defaults are sensors until a saved selection opts in
     memcpy(sel.addrs, HW_DEFAULTS, n * sizeof(uint16_t));
   }
   std::vector<uint32_t> used_hashes;  // catalog titles collide across models; skip dupes
@@ -728,7 +751,12 @@ void HeatWhisperComponent::on_frame_(const uint8_t *f, uint8_t n) {
           // Fail closed: keep the metadata existing entities were built from;
           // a reboot (which reloads the saved model) is required to rebuild.
           const char *cur = active_model_ != nullptr ? active_model_->name : "";
-          if (model_ != cur) {
+          bool announced_known = false;
+          for (uint8_t i = 0; i < HW_MODELS_N; i++)
+            if (model_ == HW_MODELS[i].name) { announced_known = true; break; }
+          if (active_model_ == nullptr && !announced_known) {
+            model_reboot_required_ = false;  // unknown announcements still match fallback entities
+          } else if (model_ != cur) {
             model_reboot_required_ = true;
             revoke_control_grant();
             ESP_LOGW("heatwhisper", "Model changed %s -> %s; writes disabled until reboot",
@@ -945,14 +973,15 @@ function render(){
 function fmtList(arr){const m=arr.slice(0,12).map(r=>'  - '+r.a+' '+r.t);if(arr.length>12)m.push('  ...and '+(arr.length-12)+' more');return m.join('\n');}
 fetch('?format=json').then(r=>r.json()).then(j=>{
 regs=(j.addrs||[]).map(r=>Object.assign({},r,{en:!!r.en,ro:!!r.ro,uncl:!!r.uncl}));
-N.textContent=j.model==null?'Waiting for pump announcement — showing defaults.':'Model: '+j.model+' ('+(j.proto||'nibe')+')';
+N.textContent=(j.model==null?'Waiting for pump announcement — showing defaults.':'Model: '+j.model+' ('+(j.proto||'nibe')+')')+(j.reboot_required?' — model changed; reboot required. Showing the frozen active model.':'');
 if(NM){NM.innerHTML=(j.models||[]).map(m=>'<option'+(m.m===(j.model||'F750')?' selected':'')+'>'+esc(m.m)+'</option>').join('');
 NMG.onclick=()=>mpost('mode=nibe&model='+encodeURIComponent(NM.value),'Saved model. Reboot via ESPHome restart to apply.');
 NMA.onclick=()=>mpost('mode=nibe&model=','Reset to autodetect. Reboot via ESPHome restart to apply.');}
 if(RST){RST.onclick=()=>{fetch('/heatwhisper/reset_alarm',{method:'POST',body:''}).then(async r=>{RSTM.textContent=r.ok?'Alarm reset queued.':'Failed: '+await r.text()}).catch(e=>{RSTM.textContent='Failed: '+e;});};}
 MM.innerHTML=(j.modbus_models||[]).map(m=>'<option>'+esc(m)+'</option>').join('');
 if(j.runtime&&j.runtime.model)MM.value=j.runtime.model;
-if(j.suggest_modbus){DET.open=true;
+if(j.reboot_required){BAN.textContent='Pump model changed after startup. Existing entities and picker rows remain on the frozen active model; reboot to rebuild for the new model.';}
+else if(j.suggest_modbus){DET.open=true;
 BAN.textContent='No NIBE pump detected yet — on Modbus-RTU (or MODBUS40 accessory)? Pick the model, Detect & save, then reboot.';}
 else BAN.textContent='';
 RN.textContent=j.modbus40_seen==1||j.modbus40_seen=='1'?'Pump is polling MODBUS40 (0x20) — reads/writes live.':'Pump has not polled 0x20 yet — enable Modbus in 5.2 (keep RMU OFF), then reboot.';
@@ -1047,7 +1076,7 @@ std::string HeatWhisperPickerHandler::list_json_() const {
   const HwMeta *rows = am != nullptr ? am->meta : HW_FALLBACK_META;
   uint16_t n = am != nullptr ? am->meta_n : HW_FALLBACK_META_N;
   bool have_model = this->parent_->model_known();
-  const std::string &model = this->parent_->get_model();
+  const char *model = am != nullptr ? am->name : "";  // frozen active model after a mismatch
   HeatWhisperSelection sel{};
   const uint16_t *cur = HW_DEFAULTS;  // effective set mirrors create_entities: saved, else defaults
   uint16_t cn = HW_DEFAULTS_N;
@@ -1059,7 +1088,7 @@ std::string HeatWhisperPickerHandler::list_json_() const {
   o += "{\"model\":";
   if (have_model) {
     o += '"';
-    picker_esc_(o, model.c_str());
+    picker_esc_(o, model);
     o += '"';
   } else {
     o += "null";  // waiting for pump announcement; page renders the notice
@@ -1084,7 +1113,7 @@ std::string HeatWhisperPickerHandler::list_json_() const {
     for (uint16_t c = 0; c < cn; c++) {
       if (cur[c] == addr) {
         en = true;
-        ro = (tier == HW_TIER_RO) || (has_saved && sel.is_ro(c));
+        ro = (tier == HW_TIER_RO) || (has_saved ? sel.is_ro(c) : true);
         break;
       }
     }
@@ -1132,8 +1161,10 @@ std::string HeatWhisperPickerHandler::list_json_() const {
   o += "],\"runtime\":{\"mode\":\"";
   o += this->parent_->is_modbus() ? "modbus" : "nibe";
   o += "\",\"model\":\"";
-  picker_esc_(o, rmodel.c_str());
-  o += "\"},\"suggest_modbus\":";
+  picker_esc_(o, model);
+  o += "\"},\"reboot_required\":";
+  o += this->parent_->model_reboot_required() ? '1' : '0';
+  o += ",\"suggest_modbus\":";
   o += rmodel.empty() ? '1' : '0';
   // MODBUS40 poll status: whether the pump has polled 0x20 yet.
   o += ",\"modbus40_seen\":";

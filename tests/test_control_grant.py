@@ -101,9 +101,22 @@ struct TestPicker {
     last_body_ = req.last_body_;
     return last_code_;
   }
+  std::string list_json() {
+    AsyncWebServerRequest req;
+    req.url_ = "/heatwhisper/registers";
+    req.args_["format"] = "json";
+    handler.handleRequest(&req);
+    return req.last_body_;
+  }
   int last_code_{0};
   std::string last_body_;
 };
+
+static std::string json_row(const std::string &j, const char *addr_key) {
+  auto p = j.find(addr_key);
+  if (p == std::string::npos) return "";
+  return j.substr(p, j.find('}', p) - p);
+}
 
 static void reset_all() {
   stub_pref_store().clear();
@@ -124,6 +137,16 @@ static ControlGrant valid_grant(const char *model = "F750", uint8_t protocol = 0
 static void store_grant(const ControlGrant &g) {
   auto pref = global_preferences->make_preference<ControlGrant>(HW_GRANT_TYPE, true);
   pref.save(&g);
+}
+
+static void store_selection(const HeatWhisperSelection &s) {
+  auto pref = global_preferences->make_preference<HeatWhisperSelection>(HW_SEL_V2_TYPE, true);
+  pref.save(&s);
+}
+
+static void store_selection_v1(const HeatWhisperSelectionV1 &s) {
+  auto pref = global_preferences->make_preference<HeatWhisperSelectionV1>(HW_SEL_TYPE, true);
+  pref.save(&s);
 }
 
 static ControlGrant stored_grant() {
@@ -349,6 +372,106 @@ int main() {
     hear_model(autodetect, "F750");
     assert(autodetect.security_mode() == SecurityMode::CONTROL);
     assert(App.buttons.size() == 1);
+  }
+
+  // 4c. Defaults stay read-only outside CONTROL; even CONTROL defaults keep
+  //     43005 as a sensor unless a v2 saved selection explicitly opts in.
+  {
+    reset_all();
+    TestHW factory;
+    factory.set_model("F750");
+    factory.setup();
+    assert(App.sensors.size() == HW_DEFAULTS_N);
+    assert(App.numbers.empty() && App.switches.empty() && App.selects.empty());
+
+    reset_all();
+    HeatWhisperSelection saved_default{};
+    saved_default.version = 2;
+    saved_default.count = 1;
+    saved_default.addrs[0] = 47011;
+    store_selection(saved_default);
+    TestHW adopted;
+    adopted.set_security_profile(SecurityProfile::ADOPTED);
+    adopted.set_model("F750");
+    adopted.setup();
+    assert(App.sensors.size() == 1);
+    assert(App.sensors.front() == "Heat Offset S1");
+    assert(App.numbers.empty() && App.switches.empty() && App.selects.empty());
+
+    reset_all();
+    store_grant(valid_grant());
+    TestHW control;
+    control.set_security_profile(SecurityProfile::ADOPTED);
+    control.set_model("F750");
+    control.setup();
+    assert(App.sensors.size() == HW_DEFAULTS_N);
+    assert(App.numbers.empty() && App.switches.empty() && App.selects.empty());
+    TestPicker picker(&control);
+    std::string j = picker.list_json();
+    assert(json_row(j, "\"a\":43005").find("\"ro\":1") != std::string::npos);
+    assert(json_row(j, "\"a\":47011").find("\"ro\":1") != std::string::npos);
+    assert(json_row(j, "\"a\":47004").find("\"ro\":1") == std::string::npos);
+
+    reset_all();
+    HeatWhisperSelection explicit_controls{};
+    explicit_controls.version = 2;
+    explicit_controls.count = 3;
+    explicit_controls.addrs[0] = 47011;
+    explicit_controls.addrs[1] = 43005;
+    explicit_controls.addrs[2] = 40004;
+    store_selection(explicit_controls);
+    store_grant(valid_grant());
+    TestHW opted_in;
+    opted_in.set_security_profile(SecurityProfile::ADOPTED);
+    opted_in.set_model("F750");
+    opted_in.setup();
+    assert(App.numbers.size() == 2);
+    assert(std::find(App.numbers.begin(), App.numbers.end(), "Heat Offset S1") != App.numbers.end());
+    assert(std::find(App.numbers.begin(), App.numbers.end(), "Degree Minutes") != App.numbers.end());
+    assert(App.sensors.size() == 1 && App.sensors.front() == "BT1 Outdoor");
+
+    reset_all();
+    HeatWhisperSelectionV1 legacy{};
+    legacy.version = 1;
+    legacy.count = 1;
+    legacy.addrs[0] = 43005;
+    store_selection_v1(legacy);
+    store_grant(valid_grant());
+    TestHW migrated;
+    migrated.set_security_profile(SecurityProfile::ADOPTED);
+    migrated.set_model("F750");
+    migrated.setup();
+    assert(App.sensors.size() == 1 && App.sensors.front() == "Degree Minutes");
+    assert(App.numbers.empty());
+  }
+
+  // 4d. Saved selections keep valid rows and compact their read-only bits;
+  //     addresses absent from the active model are skipped on load.
+  {
+    reset_all();
+    HeatWhisperSelection saved{};
+    saved.version = 2;
+    saved.count = 4;
+    saved.addrs[0] = 49999;
+    saved.addrs[1] = 40004;
+    saved.addrs[2] = 40008;  // absent from F1345
+    saved.addrs[3] = 47011;
+    saved.set_ro(3, true);
+    store_selection(saved);
+    store_grant(valid_grant("F1345"));
+    TestHW hw;
+    hw.set_security_profile(SecurityProfile::ADOPTED);
+    hw.set_model("F1345");
+    hw.setup();
+    assert(App.sensors.size() == 2);
+    assert(std::find(App.sensors.begin(), App.sensors.end(), "BT1 Outdoor") != App.sensors.end());
+    assert(std::find(App.sensors.begin(), App.sensors.end(), "Heat Offset S1") != App.sensors.end());
+    assert(App.numbers.empty() && App.switches.empty() && App.selects.empty());
+    HeatWhisperSelection loaded{};
+    assert(hw.load_selection(&loaded));
+    assert(loaded.count == 2);
+    assert(loaded.addrs[0] == 40004 && loaded.addrs[1] == 47011);
+    assert(loaded.is_ro(1));
   }
 
   // 5. A changed 0x6D announcement invalidates CONTROL immediately.

@@ -49,6 +49,16 @@ def test_base_yaml_has_no_static_entities():
     assert "Heat Pump Model" in base
     assert "picked at runtime" in base
 
+def test_fallback_metadata_uses_only_default_sensor_subset():
+    from components.heatwhisper.registers import generate_catalog_header
+    hdr = generate_catalog_header({}, {})
+    block = hdr.split("HW_FALLBACK_META[] = {", 1)[1].split("};", 1)[0]
+    import re
+    addrs = [int(a) for a in re.findall(r"\{(\d+),", block)]
+    assert addrs == [40004, 40008, 40012, 40013, 40014, 40033,
+                     43009, 43084, 43086, 45001]
+
+
 def test_factory_covers_old_entity_set():
     # Factory defaults must cover the optimizer-ready 17-register set in
     # ascending address order (required by std::lower_bound in base_name_for).
