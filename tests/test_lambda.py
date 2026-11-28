@@ -37,7 +37,9 @@ def test_lambda_core_registers():
     assert m["5005"]["mode"] == "R/W"  # heating-circuit flow setpoint
 
 
-def test_lambda_transport():
+def test_lambda_reference_transport_is_not_compiled():
+    from components.heatwhisper.registers import CATALOG_MODELS
+    assert "Lambda_EUL" not in CATALOG_MODELS
     with open(os.path.join(TDIR, "transports.json")) as fh:
         t = {k: v for k, v in json.load(fh).items() if not k.startswith("_")}
     lam = t["Lambda_EUL"]

@@ -327,7 +327,7 @@ void HeatWhisperComponent::create_entities() {
     const HwMeta *meta = meta_for(addr);
     if (meta == nullptr) { ESP_LOGW("heatwhisper", "Skipping unknown register %u (map updated after save?)", addr); continue; }
     const char *title = base_name_for(addr);  // post-Task-5 name authority; catalog title otherwise
-    if (title == nullptr) title = meta->title;
+    if (title == nullptr) title = HW_STRINGS[meta->title_idx];
     if (title == nullptr) { ESP_LOGW("heatwhisper", "Skipping register %u without catalog title", addr); continue; }
     // ponytail: canonical hash codegen passes to App.register_* (helpers.h),
     // not a hand mirror of object_id_for.
@@ -379,7 +379,7 @@ void HeatWhisperComponent::create_entities() {
     } else if (kind == 3) {
       std::vector<int32_t> raws;
       std::vector<std::string> labels;
-      parse_opts(meta->hint_opts, &raws, &labels);
+      parse_opts(HW_STRINGS[meta->opts_idx], &raws, &labels);
       if (labels.empty()) { ESP_LOGW("heatwhisper", "Skipping select %u with no options", addr); continue; }
       auto *sel = new HeatWhisperSelect();
       sel->set_parent(this);
@@ -1101,7 +1101,7 @@ std::string HeatWhisperPickerHandler::list_json_() const {
     const HwMeta *meta = this->parent_->meta_for(addr);
     if (meta == nullptr) continue;
     const char *title = base_name_for(addr);  // HA-identical display names (Task 3 override table)
-    if (title == nullptr) title = meta->title;
+    if (title == nullptr) title = HW_STRINGS[meta->title_idx];
     if (title == nullptr) continue;
     int8_t hkind = meta->hint_kind;
     HwTier tier = safety::effective_tier(addr, meta->rw);
@@ -1125,7 +1125,7 @@ std::string HeatWhisperPickerHandler::list_json_() const {
     o += ",\"t\":\"";
     picker_esc_(o, title);
     o += "\",\"u\":\"";
-    picker_esc_(o, meta->unit);
+    picker_esc_(o, HW_STRINGS[meta->unit_idx]);
     o += "\",\"kind\":\"";
     o += KINDS[kind > 3 ? 0 : kind];
     o += "\",\"en\":";

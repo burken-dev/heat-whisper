@@ -276,7 +276,7 @@ int main() {
     store_grant(valid_grant());
     TestHW wrong_model;
     wrong_model.set_security_profile(SecurityProfile::ADOPTED);
-    wrong_model.set_model("VVMS320");
+    wrong_model.set_model("F1345");
     wrong_model.setup();
     assert(!stored_grant_valid());  // known boot-time mismatch is cleared immediately
     assert(wrong_model.security_mode() == SecurityMode::ADOPTED);
@@ -415,10 +415,11 @@ int main() {
     reset_all();
     HeatWhisperSelection explicit_controls{};
     explicit_controls.version = 2;
-    explicit_controls.count = 3;
+    explicit_controls.count = 4;
     explicit_controls.addrs[0] = 47011;
     explicit_controls.addrs[1] = 43005;
     explicit_controls.addrs[2] = 40004;
+    explicit_controls.addrs[3] = 47041;
     store_selection(explicit_controls);
     store_grant(valid_grant());
     TestHW opted_in;
@@ -428,6 +429,7 @@ int main() {
     assert(App.numbers.size() == 2);
     assert(std::find(App.numbers.begin(), App.numbers.end(), "Heat Offset S1") != App.numbers.end());
     assert(std::find(App.numbers.begin(), App.numbers.end(), "Degree Minutes") != App.numbers.end());
+    assert(App.selects.size() == 1 && App.selects.front() == "Hot Water Comfort Mode");
     assert(App.sensors.size() == 1 && App.sensors.front() == "BT1 Outdoor");
 
     reset_all();
@@ -483,7 +485,7 @@ int main() {
     hw.set_model("F750");
     hw.setup();
     assert(hw.security_mode() == SecurityMode::CONTROL);
-    hear_model(hw, "VVMS320");
+    hear_model(hw, "F1345");
     assert(hw.model_reboot_required());
     assert(hw.security_mode() == SecurityMode::ADOPTED);
     assert(!stored_grant_valid());
@@ -533,14 +535,14 @@ int main() {
   // 7. Same address is authorized only under its confirmed model/protocol.
   {
     reset_all();
-    store_grant(valid_grant("VVMS320"));
-    TestHW vvm;
-    vvm.set_security_profile(SecurityProfile::ADOPTED);
-    vvm.set_model("VVMS320");
-    vvm.setup();
-    hear_model(vvm, "VVMS320");
-    assert(vvm.register_write_allowed(40018));
-    assert(vvm.meta_for(40018)->rw == 2);
+    store_grant(valid_grant("F1345"));
+    TestHW f1345;
+    f1345.set_security_profile(SecurityProfile::ADOPTED);
+    f1345.set_model("F1345");
+    f1345.setup();
+    hear_model(f1345, "F1345");
+    assert(f1345.register_write_allowed(47011));
+    assert(f1345.meta_for(47011)->rw == 1);
 
     reset_all();
     store_grant(valid_grant("F750", 1));

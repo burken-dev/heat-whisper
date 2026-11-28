@@ -3,7 +3,7 @@ import os, json, subprocess, esphome.codegen as cg
 import esphome.config_validation as cv
 from esphome import pins
 from esphome.components import uart, web_server_base
-from .registers import (generate_catalog_header, MAX_SELECTION,
+from .registers import (CATALOG_MODELS, generate_catalog_header, MAX_SELECTION,
                          canon_unit, device_class_for_unit)
 CODEOWNERS = ["@andreas"]
 AUTO_LOAD = ["sensor", "number", "switch", "select", "button", "web_server_base"]  # runtime entities; no YAML platforms required
@@ -57,15 +57,14 @@ async def to_code(config):
     await cg.register_component(picker, config)
     models = {}
     mdir = os.path.join(os.path.dirname(__file__), "models")  # ponytail: vendored MIT maps, see models/LICENSE
-    for f in sorted(os.listdir(mdir)):
-        if f.endswith(".json"):
-            with open(os.path.join(mdir, f)) as fh:
-                models[f[:-5]] = json.load(fh)
+    for name in CATALOG_MODELS:
+        with open(os.path.join(mdir, f"{name}.json")) as fh:
+            models[name] = json.load(fh)
     hints_path = os.path.join(os.path.dirname(__file__), "entity_hints.json")
     hints = json.load(open(hints_path)) if os.path.exists(hints_path) else {}
     transports_path = os.path.join(os.path.dirname(__file__), "transports.json")
-    transports = ({k: v for k, v in json.load(open(transports_path)).items() if not k.startswith("_")}
-                  if os.path.exists(transports_path) else {})
+    transports = ({k: v for k, v in json.load(open(transports_path)).items()
+                   if k in CATALOG_MODELS} if os.path.exists(transports_path) else {})
     protocol = config["protocol"]
     if protocol == "modbus_rtu":
         if not config["model"] or config["model"] not in transports:

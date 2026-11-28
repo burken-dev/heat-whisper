@@ -81,8 +81,8 @@ class HeatWhisperAlarmResetButton : public esphome::button::Button {
 };
 // HeatWhisperSelection + HeatWhisperSelectionV1 live in safety.h (with per-slot ro_mask).
 // Runtime Modbus override: YAML stays default nibe; picker saves {mode,model}
-// to flash, reboot applies it. mode 0=nibe, 1=modbus. model fits the longest
-// transports key ("Mitsubishi_Ecodan", 17) + NUL.
+// to flash, reboot applies it. mode 0=nibe, 1=modbus. The 24-byte model field
+// covers every compiled NIBE model name with room to spare.
 struct HeatWhisperMode {
   uint32_t version{1};
   uint8_t mode{0};

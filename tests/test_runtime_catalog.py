@@ -305,6 +305,8 @@ HARNESS = r"""
 using namespace esphome;
 using namespace esphome::heatwhisper;
 
+static_assert(sizeof(HwMeta{}) == 28, "catalog rows must use compact pooled string indices");
+
 struct TestHW : HeatWhisperComponent {
   using HeatWhisperComponent::activate_model_;
   using HeatWhisperComponent::on_frame_;
@@ -369,18 +371,16 @@ int main() {
     assert(!hw.activate_model_(""));
     assert(hw.meta_for(40004) == &HW_FALLBACK_META[0]);
   }
-  // 3. Same address, different model semantics (F750 RO hot gas vs VVMS320
-  //    writable GM limit). rw/title/bounds must differ.
+  // 3. Model-scoped lookup never borrows an address absent from the active map.
   {
     TestHW hw;
     assert(hw.activate_model_("F750"));
-    const HwMeta *f = hw.meta_for(40018);
-    assert(hw.activate_model_("VVMS320"));
-    const HwMeta *v = hw.meta_for(40018);
-    assert(f != nullptr && v != nullptr && f != v);
-    assert(f->rw == 0 && v->rw == 2);
-    assert(strcmp(f->title, v->title) != 0);
-    assert(f->min != v->min || f->max != v->max);
+    assert(hw.meta_for(40018) != nullptr);
+    assert(hw.meta_for(40011) == nullptr);
+    assert(hw.activate_model_("F1345"));
+    const HwMeta *v = hw.meta_for(40011);
+    assert(v != nullptr && v->rw == 0 && v->size == HW_S16);
+    assert(strcmp(HW_STRINGS[v->title_idx], "EB100-EP15-BT3 Return temp") == 0);
   }
   // 4. No pinned model: setup creates nothing; loop waits the full 60s, then
   //    builds read-only fallback sensors.
@@ -451,7 +451,7 @@ int main() {
     const HwMeta *before = hw.meta_for(40018);
     size_t n_before = entity_count();
     assert(hw.writes_.empty());  // Task 3 authorization gate drops the factory startup reset
-    auto f = announcement("VVMS320");
+    auto f = announcement("F1345");
     hw.on_frame_(f.data(), (uint8_t) f.size());
     assert(hw.model_reboot_required());
     assert(hw.active_model()->meta == HW_MODEL_F750);  // not swapped
@@ -463,7 +463,7 @@ int main() {
     TestPicker picker(&hw);
     std::string j = picker.list_json();
     assert(j.find("\"model\":\"F750\"") != std::string::npos);
-    assert(j.find("\"model\":\"VVMS320\"") == std::string::npos);
+    assert(j.find("\"model\":\"F1345\"") == std::string::npos);
     assert(j.find("\"runtime\":{\"mode\":\"nibe\",\"model\":\"F750\"}") != std::string::npos);
     assert(j.find("\"reboot_required\":1") != std::string::npos);
     std::string row = json_row(j, "\"a\":40018");
@@ -512,12 +512,15 @@ int main() {
     std::string row = json_row(j, "\"a\":40018");
     assert(row.find("\"kind\":\"sensor\"") != std::string::npos);
     assert(row.find("\"tier\":0") != std::string::npos);
-    hw.set_model("VVMS320");
-    assert(hw.activate_model_("VVMS320"));
+    hw.set_model("F1345");
+    assert(hw.activate_model_("F1345"));
     j = picker.list_json();
-    row = json_row(j, "\"a\":40018");
-    assert(row.find("\"kind\":\"number\"") != std::string::npos);
-    assert(row.find("\"tier\":2") != std::string::npos);
+    assert(j.find("\"model\":\"F1345\"") != std::string::npos);
+    assert(json_row(j, "\"a\":40008").empty());
+    row = json_row(j, "\"a\":40011");
+    assert(row.find("EB100-EP15-BT3 Return temp") != std::string::npos);
+    assert(row.find("\"kind\":\"sensor\"") != std::string::npos);
+    assert(row.find("\"tier\":0") != std::string::npos);
   }
   printf("runtime catalog harness ok\n");
   return 0;
@@ -566,7 +569,7 @@ def test_create_entities_uses_member_meta_for():
     body = _read(CPP).split("void HeatWhisperComponent::create_entities")[1] \
                      .split("void HeatWhisperComponent::setup")[0]
     assert "meta_for(addr)" in body
-    assert "hint_kind" in body and "hint_opts" in body
+    assert "hint_kind" in body and "opts_idx" in body
 
 
 def test_list_json_uses_member_meta_for():

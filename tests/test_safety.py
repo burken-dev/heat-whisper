@@ -272,13 +272,15 @@ def test_curated_tier_sets_valid_and_disjoint():
 
 def test_catalog_header_has_all_tiers_and_nonzero_strs():
     cat = open(CAT_H).read()
-    # HwMeta rows now live in per-model arrays: {addr,factor,size,rw,min,max,fc,wo,"title","unit",dc,uom,sc,...}
-    prefix = r'\{(\d+),(-?\d+),(\d+),(\d+),(-?\d+),(-?\d+),(\d+),(\d+),"'
-    strfields = r'(?:[^"\\]|\\.)*","(?:[^"\\]|\\.)*",(\d+),(\d+),(\d+),'
-    tiers = {int(m.group(4)) for m in re.finditer(prefix, cat)}
+    # HwMeta rows live in per-model arrays; title/unit/options use shared-pool indices.
+    row_re = re.compile(
+        r'\{(\d+),(-?\d+),(\d+),(\d+),(-?\d+),(-?\d+),(\d+),(\d+),'
+        r'\d+,\d+,(\d+),(\d+),(\d+),-?\d+,\d+\}')
+    rows = list(row_re.finditer(cat))
+    tiers = {int(m.group(4)) for m in rows}
     assert tiers == {0, 1, 2, 3}, f"expected tiers {{0,1,2,3}}, got {tiers}"
 
-    strs = re.findall(r'\{\d+,-?\d+,\d+,\d+,-?\d+,-?\d+,\d+,\d+,"' + strfields, cat)
+    strs = [m.groups()[8:11] for m in rows]
     assert any(int(dc) and int(uom) and int(sc) for dc, uom, sc in strs), \
         "catalog lost non-zero unit/device_class indices"
 

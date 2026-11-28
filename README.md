@@ -50,7 +50,7 @@ Auto-detected from the pump's announcement frame — no model setting needed. If
 | F exhaust-air | F370, F470, F730, F750 |
 | Indoor modules | VVM225, VVM310, VVM320, VVM325, VVM500 |
 
-Register maps live in `components/heatwhisper/models/*.json` (All NIBE models above, other files are there as a reference for now).
+The default firmware catalog compiles exactly the 15 models in the table above and offers those same 15 models in the runtime picker. The other 13 JSON maps remain in `components/heatwhisper/models/` as reference-only data and are not compiled into P0 firmware.
 
 ## What you need
 Prerequisites
@@ -201,9 +201,9 @@ MQTT (off by default — uncomment block at bottom of `packages/base.yaml`): eac
 
 Write status progresses through `pending`, `sent`, `accepted` (protocol acknowledgement where available), `confirmed`, or `failed`. `CONFIRMED` means a later readback arrived from the same register. It is not proof that the requested raw value was applied: the pump may clamp, reject, or revert a value, and the readback may differ. A sent frame or Modbus acknowledgement alone is not physical-state confirmation.
 
-## Modbus-RTU (advanced: non-Nibe and Nibe MODBUS40)
+## Modbus-RTU (advanced: NIBE MODBUS40)
 
-Default is NIBE slave with autodetect — most users stop here. Only for MODBUS40 accessory or non-NIBE pumps (Lambda/Thermia/…), open `http://<node>/heatwhisper/registers`, pick the model under Modbus-RTU setup, Detect & save, reboot. No recompile; the section is emphasized while no NIBE model is heard. YAML alternative (recompile):
+Default is NIBE slave with autodetect — most users stop here. For a MODBUS40 accessory, open `http://<node>/heatwhisper/registers`, pick one of the 15 compiled NIBE models under Modbus-RTU setup, Detect & save, reboot. No recompile; the section is emphasized while no NIBE model is heard. YAML alternative (recompile):
 
 ```yaml
 heatwhisper:
@@ -214,7 +214,7 @@ heatwhisper:
 
 Nibe MODBUS40 wiring: MODBUS40 accessory X2 terminals → RS485 A/B transceiver, 9600 8N1; enable MODBUS40 in the pump installer menu. Writes to MODBUS40 models use FC16 only, never FC06 (enforced from `transports.json` `write_fc`). The picker (`/heatwhisper/registers`) tags each model with `"proto": "nibe"|"modbus"` and, in modbus mode, lists the configured model's registers.
 
-Lambda EU-L (EU08/13/15/20/35L) needs no accessory (native RTU); bridge default is 19200 EVEN (see `transports.json`). Writes use FC16 only. Note: the pump requires buffer-demand regs 3006–3008 (+3009) to be written together in one FC16 frame, but the bridge sends one single-register FC16 per write — so don't expose 3006–3009 as separate number entities and expect block semantics.
+Non-NIBE maps such as Lambda, Thermia, Daikin, Mitsubishi, and Dimplex remain reference-only in P0. They are not compiled into the default firmware and do not appear in the runtime picker.
 
 ## Build / test / release
 

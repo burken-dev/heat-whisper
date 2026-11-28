@@ -1,6 +1,12 @@
 # components/heatwhisper/registers.py
 SIZE_CODES = {"u8": 0, "s8": 1, "u16": 2, "s16": 3, "u32": 4, "s32": 5}
 MAX_SELECTION = 50
+# Default firmware catalog scope. Other vendored JSON maps remain reference-only.
+CATALOG_MODELS = (
+    "F1145", "F1155", "F1245", "F1255", "F1345", "F1355",
+    "F370", "F470", "F730", "F750",
+    "VVM225", "VVM310", "VVM320", "VVM325", "VVM500",
+)
 DEFAULT_SENSORS = [40004, 40008, 40012, 40013, 40014, 40033,
                    43009, 43084, 43086, 45001]
 DEFAULT_ENABLED = sorted(DEFAULT_SENSORS + [43005, 47011, 47041, 47370,
@@ -177,9 +183,10 @@ def _meta_fields(r, hints, str_idx):
             _fc_of(r), _wo_of(r), title, unit, dc, uom, sc, kind, opts)
 
 
-def _fmt_meta(f):
+def _fmt_meta(f, pool_idx):
     return (f"{{{f[0]},{f[1]},{f[2]},{f[3]},{f[4]},{f[5]},{f[6]},{f[7]},"
-            f'"{_esc(f[8])}","{_esc(f[9])}",{f[10]},{f[11]},{f[12]},{f[13]},"{_esc(f[14])}"}}')
+            f"{pool_idx[f[8]]},{pool_idx[f[9]]},{f[10]},{f[11]},{f[12]},{f[13]},"
+            f"{pool_idx[f[14]]}}}")
 
 
 def _model_rows(model, regs, hints, str_idx):
@@ -196,20 +203,18 @@ def _model_rows(model, regs, hints, str_idx):
 
 
 def generate_catalog_header(models, hints, transports=None, str_idx=None):
-    # str_idx: codegen-time string-pool indices {"uom": {unit: idx}, "dc": {dc: idx}}
+    # str_idx: codegen-time entity string indices {"uom": {unit: idx}, "dc": {dc: idx}}
     # (1-based, 0 = unset); None keeps every row zero = today's behavior.
     lines = ["#pragma once", '#include <stdint.h>',
-             "struct HwMeta { uint16_t addr; int16_t factor; uint8_t size; uint8_t rw; int32_t min; int32_t max; uint8_t fc; uint8_t wo; const char *title; const char *unit; uint8_t dc; uint8_t uom; uint8_t sc; int8_t hint_kind; const char *hint_opts; };",
+             "struct HwMeta { uint16_t addr; int16_t factor; uint8_t size; uint8_t rw; int32_t min; int32_t max; uint8_t fc; uint8_t wo; uint16_t title_idx; uint16_t unit_idx; uint8_t dc; uint8_t uom; uint8_t sc; int8_t hint_kind; uint16_t opts_idx; };",
              "struct HwModel { const char *name; const HwMeta *meta; uint16_t meta_n; };",
              "struct HwTransport { uint8_t model_idx; uint32_t baud; uint8_t parity; uint8_t addr; uint8_t write_fc; };"]
-    mrows = []
+    model_rows = []
+    all_rows = []
     for m, regs in sorted(models.items()):
-        want = normalize_model(m)
         rows = _model_rows(m, regs, hints, str_idx)
-        lines.append(f"static const HwMeta HW_MODEL_{want}[] = {{{','.join(_fmt_meta(f) for f in rows)}}};")
-        mrows.append(f'{{"{m}",HW_MODEL_{want},{len(rows)}}}')
-    lines.append(f"static const HwModel HW_MODELS[] = {{{','.join(mrows)}}};")
-    lines.append(f"static const uint8_t HW_MODELS_N = {len(models)};")
+        model_rows.append((m, rows))
+        all_rows.extend(rows)
     # Fallback for unknown models: default sensors forced read-only, decoded
     # per the F1145 reference map; missing reference rows get conservative
     # s16/factor-1 defaults. No control hints: fallback creates sensors only.
@@ -222,12 +227,25 @@ def generate_catalog_header(models, hints, transports=None, str_idx=None):
         f[3] = TIER_RO
         f[13], f[14] = -1, ""
         frows.append(tuple(f))
-    lines.append(f"static const HwMeta HW_FALLBACK_META[] = {{{','.join(_fmt_meta(f) for f in frows)}}};")
+    all_rows.extend(frows)
+    strings = [""] + sorted({s for f in all_rows for s in (f[8], f[9], f[14]) if s})
+    pool_idx = {s: i for i, s in enumerate(strings)}
+    lines.append("static const char * const HW_STRINGS[] = {" +
+                 ",".join(f'"{_esc(s)}"' for s in strings) + "};")
+    lines.append(f"static const uint16_t HW_STRINGS_N = {len(strings)};")
+    mrows = []
+    for m, rows in model_rows:
+        want = normalize_model(m)
+        lines.append(f"static const HwMeta HW_MODEL_{want}[] = {{{','.join(_fmt_meta(f, pool_idx) for f in rows)}}};")
+        mrows.append(f'{{"{m}",HW_MODEL_{want},{len(rows)}}}')
+    lines.append(f"static const HwModel HW_MODELS[] = {{{','.join(mrows)}}};")
+    lines.append(f"static const uint8_t HW_MODELS_N = {len(models)};")
+    lines.append(f"static const HwMeta HW_FALLBACK_META[] = {{{','.join(_fmt_meta(f, pool_idx) for f in frows)}}};")
     lines.append(f"static const uint8_t HW_FALLBACK_META_N = {len(frows)};")
     lines.append(f"static const uint16_t HW_DEFAULTS[] = {{{','.join(map(str, DEFAULT_ENABLED))}}};")
     lines.append(f"static const uint8_t HW_DEFAULTS_N = {len(DEFAULT_ENABLED)};")
     lines.append(f"static const uint8_t HW_MAX_SELECTION = {MAX_SELECTION};")
-    names = [m for m, _ in sorted(models.items())]  # same order as HW_MODELS rows
+    names = [m for m, _ in model_rows]  # same order as HW_MODELS rows
     trows = []
     for i, m in enumerate(names):
         t = (transports or {}).get(m)
