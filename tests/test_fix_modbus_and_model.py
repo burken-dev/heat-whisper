@@ -3,7 +3,6 @@ import os
 
 REPO = os.path.join(os.path.dirname(__file__), "..")
 CPP = os.path.join(REPO, "components", "heatwhisper", "heatwhisper.cpp")
-BASE_YAML = os.path.join(REPO, "packages", "base.yaml")
 
 
 def _read(p):
@@ -42,18 +41,21 @@ def test_nibe_bus_answers_only_modbus40():
     assert "peer_" not in on_frame
 
 
-def test_base_yaml_has_alarm_reset_button():
-    src = _read(BASE_YAML)
-    assert "Reset Heat Pump Alarm" in src
-    assert "45171" in src
+def test_security_profiles_have_no_static_alarm_reset_button():
+    for name in ("base.yaml", "security_universal.yaml", "security_hardened.yaml"):
+        src = _read(os.path.join(REPO, "packages", name))
+        uncommented = "\n".join(line for line in src.splitlines()
+                                if not line.lstrip().startswith("#"))
+        assert "Reset Heat Pump Alarm" not in uncommented
+        assert "45171" not in uncommented
 
 
 def test_rx_loop_supports_modbus_frame_len_80():
     # Modbus 40 broadcast frames (0x68) have 20 registers = 80 bytes (0x50).
     # The loop length check must not drop frames up to 128 bytes.
-    src = _read(CPP)
-    assert "len > 128" in src
-    assert "len > 64" not in src
+    nibe_src = _read(os.path.join(REPO, "components", "heatwhisper", "nibe.h"))
+    assert "len > 128" in nibe_src
+    assert "len > 64" not in nibe_src and "len > 64" not in _read(CPP)
 
 
 def test_modbus_0x68_frame_parsing_simulation():

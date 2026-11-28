@@ -1,0 +1,13 @@
+# Optional advanced YAML-managed profile: static per-device encryption key shared
+# by native API and native OTA, no public HTTP update path, no fallback AP or
+# captive portal. Picker stays on web_server_base gated by HA's Unlock switch.
+api:
+  encryption:
+    key: !secret heatwhisper_api_key
+ota:
+  - platform: esphome
+    encryption:
+      key: !secret heatwhisper_api_key
+improv_serial:
+heatwhisper:
+  security_profile: hardened

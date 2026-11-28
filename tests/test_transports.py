@@ -24,8 +24,9 @@ def test_catalog_emits_transports_and_fc():
                                   _transports())
     assert "HW_TRANSPORTS" in hdr and "HW_TRANSPORTS_N" in hdr
 
-def test_nibe_modbus40_allowlist():
-    # MODBUS40 installer manual (art. 067 144) compatible list — nothing more.
+def test_reference_nibe_modbus40_allowlist():
+    # Reference transports retain the manual-compatible SMO40 entry; the
+    # default compiled catalog is the narrower 15-model NIBE F/VVM list.
     t = _transports()
     nibe = {k for k in t if k[0] in "FSV" or k == "SMO40"}
     assert nibe == {"F1145", "F1155", "F1245", "F1255", "F1345", "F1355",
@@ -33,6 +34,8 @@ def test_nibe_modbus40_allowlist():
                     "VVM225", "VVM310", "VVM320", "VVM325", "VVM500", "SMO40"}
 
 def test_modbus_model_gated_on_transports():
-    # S-series (TCP-only) and accessories must be rejected in modbus_rtu mode.
+    # S-series (TCP-only) and accessories must be rejected in modbus_rtu mode,
+    # and modbus_rtu itself requires experimental_models: true.
     src = open(os.path.join(TDIR, "__init__.py")).read()
     assert "not in transports" in src
+    assert "experimental_models" in src

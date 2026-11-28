@@ -5,6 +5,7 @@ from collections import deque
 REPO = os.path.join(os.path.dirname(__file__), "..")
 CPP = open(os.path.join(REPO, "components", "heatwhisper", "heatwhisper.cpp")).read()
 HDR = open(os.path.join(REPO, "components", "heatwhisper", "heatwhisper.h")).read()
+NIBE_H = open(os.path.join(REPO, "components", "heatwhisper", "nibe.h")).read()
 
 
 def calc_crc(data: bytes) -> int:
@@ -30,7 +31,7 @@ def test_poll_round_robin_cycles():
 # C2a: fused [06][5C...] → parses one frame
 def test_fused_06_parses_one_frame():
     from tests.vectors import READ_40004
-    assert "rx_[0] == 0x06" in CPP  # explicit fused-ACK drop
+    assert "rx[0] == 0x06" in NIBE_H  # explicit fused-ACK drop
     rx = bytearray(b"\x06" + READ_40004)
     if len(rx) >= 2 and rx[0] == 0x06 and rx[1] == 0x5C:
         del rx[0]
@@ -65,7 +66,7 @@ def test_5c_escape_squeeze():
         c2 ^= b
     f[-1] = c2  # recompute like reference
     assert calc_crc(bytes(f)) == f[f[4] + 5]
-    assert "f[i] == 0x5C" in CPP  # squeeze loop present
+    assert "f[i] == 0x5C" in NIBE_H  # squeeze loop present
 
 
 # I1: 0x62 routed through same decoder as 0x68/0x6A
@@ -87,7 +88,7 @@ def test_write_queue_capped():
 
 
 def test_rx_resync():
-    assert "len > 128" in CPP and "512" in CPP  # I6: allows Modbus 40 frames (len=80) while rejecting noise
+    assert "len > 128" in NIBE_H and "512" in CPP  # I6: allows Modbus 40 frames (len=80) while rejecting noise
 
 
 def test_ci_artifacts_explicit():
@@ -102,3 +103,19 @@ def test_manifest_esp_only():
     m = json.load(open(os.path.join(REPO, "manifest.json")))
     fams = [b["chipFamily"] for b in m["builds"]]
     assert "ESP32" in fams and "RP2040" not in fams  # I4
+
+
+def test_alarm_reset_endpoint_delegates_to_policy():
+    endpoint = CPP.split('if (url == ESPHOME_F("/heatwhisper/reset_alarm"))')[1] \
+                   .split('if (url == ESPHOME_F("/heatwhisper/control/enable"))', 1)[0]
+    assert "request_alarm_reset()" in endpoint
+    assert "queue_write(45171" not in endpoint
+    assert "403" in endpoint
+
+
+def test_alarm_reset_button_is_runtime_control_only():
+    create = CPP.split("void HeatWhisperComponent::create_entities()")[1] \
+                .split("void HeatWhisperComponent::setup()")[0]
+    assert "control_enabled()" in create
+    assert "is_modbus()" in create
+    assert "App.register_button" in create

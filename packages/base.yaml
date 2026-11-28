@@ -1,6 +1,5 @@
-# Factory image is zero-config: no secrets.yaml needed for first flash.
-# Wi-Fi via Improv (USB, web flasher) or fallback AP + captive portal.
-# HA finds the node via native API (no key on factory image).
+# Common bridge configuration. Security profiles live in security_universal.yaml
+# (default browser-flashable) or security_hardened.yaml (advanced YAML-managed).
 substitutions:
   # Release version (tag minus 'v'); CI overrides with -s fw_version. Must equal the OTA
   # manifest "version" or the HA update entity never clears. "dev" for local builds.
@@ -12,18 +11,6 @@ esphome:
 wifi:
   reboot_timeout: 15min
   power_save_mode: none
-  ap:
-    ssid: "HeatWhisper"
-    password: "heatwhisper01"  # fallback AP, min 8 chars
-captive_portal:
-improv_serial:
-web_server:
-  port: 80
-  # ponytail: open on factory image so the register picker works immediately; add auth after adoption if exposed.
-api:
-  # ponytail: open on factory image so HA discovers without an unknown key; add encryption after adoption.
-ota:
-  - platform: esphome
 safe_mode:
 logger:
   # ponytail: default baud (not 0) — improv_serial needs logger enabled;
@@ -36,44 +23,65 @@ select:
   - platform: logger
     name: "Log Level"
     entity_category: config
+
 button:
   - platform: restart
     name: "Restart HeatWhisper"
     entity_category: config
-  - platform: factory_reset
-    name: "Factory Reset HeatWhisper WiFi"
-    entity_category: config
-  - platform: template
-    name: "Reset Heat Pump Alarm"
-    icon: "mdi:alarm-check"
-    entity_category: config
-    on_press:
-      - lambda: 'id(heatwhisper_bridge).queue_write(45171, 1, false);'
 
 # HeatWhisper. Native API is primary; MQTT is opt-in only (see bottom).
+# Unlock Register Picker (switch) and Reset Heat Pump Alarm (button, CONTROL only)
+# are registered at runtime by the component.
 heatwhisper:
   id: heatwhisper_bridge
   uart_id: heatwhisper_uart
-  # Registers are picked at runtime: open http://<node>/heatwhisper/registers,
-  # check what to expose (max 50), save, reboot. Entity types auto-inferred
-  # (R→sensor, R/W→number, curated switches/selects). Factory defaults =
-  # 17 entities; stored in flash, survives OTA.
+  # Registers are picked at runtime after Home Assistant claims the device
+  # (provisions API encryption): turn ON "Unlock Register Picker" in HA, open
+  # http://<node>/heatwhisper/registers, enable control or check registers
+  # (max 50), save, and press "Restart HeatWhisper". Defaults are up to
+  # 17 model-supported registers, all sensors until CONTROL + explicit opt-in.
   # First boot: flash once, wire to pump, done. The pump model is autodetected
-  # from its announcement — no model setting needed.
+  # from its announcement and reboots once automatically to expose model sensors.
   # Pump menu 5.2 (service menu, hold Back 7s): Modbus ON, all RMU systems OFF.
   # The bridge emulates a MODBUS40 accessory (fixed 0x20) — no slot to pick.
   # extra_poll: [10001]  # optional poll-without-entity (bring-up sniffing)
   # WARNING: writes to addr <20000 (1xxxx range) are dropped, never sent in the 0x6B slot.
   # flow_control_pin: GPIO18  # optional RS485 auto-direction pin (absent = no direction control)
-  # Modbus-RTU mode, advanced only (non-Nibe, or Nibe via MODBUS40 accessory):
-  # No recompile needed: open http://<node>/heatwhisper/registers, pick the
-  # model under Modbus-RTU setup, Detect & save, reboot. The section is
-  # emphasized while no NIBE model is heard, collapses once one is.
+  # Modbus-RTU mode, advanced only (NIBE via MODBUS40 accessory):
+  # No recompile needed: once a model is known and picker is unlocked in HA, pick
+  # the model under Modbus-RTU setup, Detect & save, reboot.
   # YAML alternative (recompile):
   #   protocol: modbus_rtu
-  #   model: F750        # required in modbus mode (must be a transports.json entry)
+  #   model: F750        # required in modbus mode (one of the 15 compiled NIBE models)
   #   modbus_address: 1  # peer address
   #   UART baud_rate must match the gateway DIP baud.
+
+binary_sensor:
+  - platform: template
+    name: "HeatWhisper Bus Healthy"
+    id: heatwhisper_bus_healthy
+    entity_category: diagnostic
+
+sensor:
+  - platform: template
+    name: "HeatWhisper Bus Age Seconds"
+    id: heatwhisper_bus_age_seconds
+    lambda: 'return id(heatwhisper_bridge).bus_seen() ? (id(heatwhisper_bridge).bus_age_ms() / 1000.0f) : NAN;'
+    update_interval: 30s
+    entity_category: diagnostic
+    unit_of_measurement: s
+  - platform: template
+    name: "HeatWhisper Last Write Register"
+    id: heatwhisper_last_write_register
+    lambda: 'return id(heatwhisper_bridge).last_write_addr();'
+    update_interval: 1s
+    entity_category: diagnostic
+
+interval:
+  - interval: 30s
+    then:
+      - lambda: |-
+          id(heatwhisper_bus_healthy).publish_state(id(heatwhisper_bridge).bus_healthy());
 
 text_sensor:
   # Autodetected from the pump's 0x6D announcement (empty = not heard yet).
@@ -88,6 +96,18 @@ text_sensor:
     lambda: 'return HW_FW_VERSION;'
     update_interval: 60s
     entity_category: diagnostic
+  - platform: template
+    name: "HeatWhisper Security Mode"
+    id: heatwhisper_security_mode
+    lambda: 'return id(heatwhisper_bridge).security_mode_text();'
+    update_interval: 10s
+    entity_category: diagnostic
+  - platform: template
+    name: "HeatWhisper Last Write Status"
+    id: heatwhisper_last_write_status
+    lambda: 'return id(heatwhisper_bridge).write_status_text();'
+    update_interval: 1s
+    entity_category: diagnostic
 
 # MQTT opt-in (OFF by default). Add a broker block and each entity
 # publishes to its single native state topic (<node>/sensor/<name>/state)
@@ -100,6 +120,3 @@ text_sensor:
 #   password: "YOUR_MQTT_PASSWORD"
 #   topic_prefix: "heatwhisper"
 #   discovery: true
-
-# Hardening after adoption (ESPHome dashboard → adopt → secrets, then OTA):
-# add api encryption key, ota password, and web_server auth here.

@@ -3,9 +3,13 @@
 // interface, this file stays untouched. Verbatim logic moved from
 // heatwhisper.{h,cpp} so behavior is identical.
 #pragma once
+#include <algorithm>
+#include <deque>
 #include <stddef.h>
 #include <stdint.h>
 #include <string>
+#include <utility>
+#include <vector>
 namespace esphome {
 namespace heatwhisper {
 namespace nibe {
@@ -75,6 +79,112 @@ inline void build_rmu_version(uint8_t out[7]) {
   out[4] = 0x03;
   out[5] = 0x01;
   out[6] = calc_crc_c0(out);  // == 0xC1
+}
+
+enum class FrameStatus : uint8_t { NEED_MORE = 0, FRAME_OK, BAD_LEN, BAD_CRC };
+
+// Extract and unescape the next 5C frame from rx without emitting any NACK.
+inline FrameStatus extract_frame(std::deque<uint8_t> &rx, std::vector<uint8_t> *out,
+                                 uint8_t *bad_len = nullptr, uint8_t *calc_crc_out = nullptr,
+                                 uint8_t *wire_crc_out = nullptr,
+                                 std::vector<uint8_t> *bad_frame_out = nullptr) {
+  for (;;) {
+    if (rx.size() >= 2 && rx[0] == 0x06 && rx[1] == 0x5C) rx.erase(rx.begin());
+    auto it = std::find(rx.begin(), rx.end(), 0x5C);
+    if (it == rx.end()) {
+      rx.clear();
+      return FrameStatus::NEED_MORE;
+    }
+    if (it != rx.begin()) rx.erase(rx.begin(), it);
+    if (rx.size() < 5) return FrameStatus::NEED_MORE;
+    if (rx[1] != 0x00) {
+      rx.erase(rx.begin());
+      continue;
+    }
+    uint8_t len = rx[4];
+    if (len > 128) {
+      if (bad_len != nullptr) *bad_len = len;
+      rx.erase(rx.begin());
+      return FrameStatus::BAD_LEN;
+    }
+    if (rx.size() < (size_t) len + 6) return FrameStatus::NEED_MORE;
+    std::vector<uint8_t> f(rx.begin(), rx.begin() + len + 6);
+    uint8_t calc = calc_crc_5c(f.data());
+    uint8_t wire_crc = f[len + 5];
+    if (calc != wire_crc && !(wire_crc == 0xC5 && calc == 0x5C)) {
+      if (calc_crc_out != nullptr) *calc_crc_out = calc;
+      if (wire_crc_out != nullptr) *wire_crc_out = wire_crc;
+      if (bad_frame_out != nullptr) *bad_frame_out = std::move(f);
+      rx.erase(rx.begin());
+      return FrameStatus::BAD_CRC;
+    }
+    rx.erase(rx.begin(), rx.begin() + len + 6);
+    for (size_t i = 5; i + 1 < f.size() - 1;) {  // ponytail: 5C 5C escape, backend.js:169-184
+      if (f[i] == 0x5C && f[i + 1] == 0x5C) {
+        f.erase(f.begin() + i);
+        f[4]--;
+        continue;
+      }
+      i++;
+    }
+    if (f.size() != (size_t) f[4] + 6) continue;
+    f[f[4] + 5] = calc_crc_5c(f.data());
+    if (out != nullptr) *out = std::move(f);
+    return FrameStatus::FRAME_OK;
+  }
+}
+
+struct SimpleRegMeta {
+  int16_t factor{1};
+  uint8_t size{3};  // matches SIZE_CODES: u8=0, s8=1, u16=2, s16=3, u32=4, s32=5
+  int32_t min{0};
+  int32_t max{0};
+};
+
+// Decode NIBE 0x68/0x6A/0x62 payload entries using caller-supplied metadata lookup.
+template <typename LookupFn, typename EmitFn>
+inline bool decode_data_frame(const uint8_t *f, uint8_t n, LookupFn lookup_meta, EmitFn emit) {
+  if (f == nullptr || n < 6) return false;
+  bool decoded = false;
+  for (uint8_t i = 5; i + 3 < n - 1;) {
+    uint16_t addr = (uint16_t)(f[i] | ((uint16_t) f[i + 1] << 8));
+    const auto *reg = lookup_meta(addr);
+    if (reg == nullptr) {
+      i += 4;
+      continue;
+    }
+    bool wide = (reg->size == 4 || reg->size == 5);
+    uint8_t need = wide ? (f[3] == 0x68 ? 8 : 6) : 4;
+    if (i + need > n - 1) break;
+    float v;
+    if (!wide) {
+      uint16_t w = (uint16_t)(f[i + 2] | ((uint16_t) f[i + 3] << 8));
+      int32_t raw = w;
+      if (reg->size == 1) {  // s8 fixup matches reference
+        if (raw > 128 && raw < 32768) raw -= 256;
+        else if (raw >= 32768) raw -= 65536;
+      } else if (reg->size == 3) {  // s16
+        if (w >= 32768) raw -= 65536;
+      }
+      v = reg->factor ? (float) raw / reg->factor : (float) raw;
+    } else {
+      uint32_t u = (f[3] == 0x68)
+          ? ((uint32_t) f[i + 2] | ((uint32_t) f[i + 3] << 8) | ((uint32_t) f[i + 6] << 16) |
+             ((uint32_t) f[i + 7] << 24))
+          : ((uint32_t) f[i + 4] | ((uint32_t) f[i + 5] << 8) | ((uint32_t) f[i + 2] << 16) |
+             ((uint32_t) f[i + 3] << 24));
+      v = (reg->size == 5)
+          ? (reg->factor ? (float) (int32_t) u / reg->factor : (float) (int32_t) u)
+          : (reg->factor ? (float) u / reg->factor : (float) u);
+    }
+    i += need;
+    if ((reg->min != 0 || reg->max != 0) && reg->factor &&
+        (v > (float) reg->max / reg->factor || v < (float) reg->min / reg->factor))
+      continue;
+    emit(addr, v);
+    decoded = true;
+  }
+  return decoded;
 }
 }  // namespace nibe
 }  // namespace heatwhisper

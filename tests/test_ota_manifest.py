@@ -8,8 +8,16 @@ def test_base_yaml_has_managed_update():
     assert "platform: http_request" in update
     assert "source: ${ota_manifest_url}" in update
     assert "update_interval:" in update
-    base = open(os.path.join(REPO, "packages", "base.yaml")).read()
-    assert "platform: esphome" in base  # dashboard OTA stays for all boards
+    assert "id: heatwhisper_firmware_update" in update
+    assert "id: heatwhisper_update_channel" in update
+    assert 'name: "Update Channel"' in update
+    assert "restore_value: true" in update
+    assert "initial_option: ${ota_channel}" in update
+    assert "Stable" in update and "Beta" in update
+    assert "ota_stable_manifest_url:" in update and "ota_beta_manifest_url:" in update
+    universal = open(os.path.join(REPO, "packages", "security_universal.yaml")).read()
+    assert "platform: esphome" not in universal  # universal has no native upload OTA
+    assert "encryption:" in universal and "provisioning:" in universal
 
 def test_top_level_yamls_define_channel_url():
     for f in ("heatwhisper_esp32.yaml", "heatwhisper_esp32_s3_rs485.yaml"):
@@ -29,6 +37,8 @@ def test_repo_manifest_stays_dev_without_ota():
 def test_ci_overrides_channel_and_stamps_ota():
     yml = open(os.path.join(REPO, ".github", "workflows", "build.yml")).read()
     assert "-s ota_manifest_url" in yml
+    assert "-s ota_channel" in yml
+    assert "OTA_CHANNEL=Beta" in yml
     assert "beta/manifest.json" in yml
     assert "python3 scripts/stamp_manifest.py" in yml  # md5 computed there (hashlib)
     assert "hashlib.md5" in open(os.path.join(REPO, "scripts", "stamp_manifest.py")).read()

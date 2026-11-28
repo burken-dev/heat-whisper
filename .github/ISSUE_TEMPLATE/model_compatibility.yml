@@ -1,0 +1,54 @@
+name: Model Compatibility Report
+description: Submit hardware-in-loop results or a sanitized frame capture for a heat pump model
+title: "[Compatibility]: "
+labels: ["compatibility"]
+body:
+  - type: input
+    id: model
+    attributes:
+      label: Heat pump model
+      placeholder: e.g., NIBE F750
+    validations:
+      required: true
+  - type: input
+    id: pump_firmware
+    attributes:
+      label: Pump controller firmware
+      placeholder: e.g., 9427R2
+    validations:
+      required: true
+  - type: dropdown
+    id: board
+    attributes:
+      label: Board
+      options:
+        - Waveshare ESP32-S3 RS485-CAN
+        - ESP32 (esp32dev)
+        - Raspberry Pi Pico W
+    validations:
+      required: true
+  - type: input
+    id: fw_version
+    attributes:
+      label: HeatWhisper version
+      placeholder: e.g., v0.3.0
+    validations:
+      required: true
+  - type: dropdown
+    id: security_mode
+    attributes:
+      label: HeatWhisper Security Mode tested
+      options:
+        - unclaimed
+        - claimed
+        - control
+        - claimed + control
+    validations:
+      required: true
+  - type: textarea
+    id: diagnostics
+    attributes:
+      label: Hardware-in-loop results & redacted diagnostics
+      description: Summarize docs/testing/hardware-in-loop.md results (0x6D autodetect, read comparison, bounded write confirmation, stale recovery) and attach redacted hex/log snippets without secrets.
+    validations:
+      required: true

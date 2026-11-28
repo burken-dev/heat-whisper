@@ -9,8 +9,9 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7
-        with: { python-version: "3.11" }
-      - run: pip install pytest
+        with: { python-version: "3.12" }
+      - run: pip install pytest -r requirements.txt
+      - run: python3 scripts/validate_register_maps.py
       - run: python -m pytest tests/ -v
   compile:
     runs-on: ubuntu-latest
@@ -22,14 +23,16 @@ jobs:
       # only so local `!secret` experiments don't fail on missing file.
       - run: cp secrets.yaml.example secrets.yaml || true
       - run: pip install -r requirements.txt
+      - run: python3 scripts/validate_register_maps.py
       - run: |
           MANIFEST_URL=https://burken-dev.github.io/heat-whisper/manifest.json
-          case "${GITHUB_REF:-}" in *-beta*) MANIFEST_URL=https://burken-dev.github.io/heat-whisper/beta/manifest.json;; esac
+          OTA_CHANNEL=Stable
+          case "${GITHUB_REF:-}" in *-beta*) MANIFEST_URL=https://burken-dev.github.io/heat-whisper/beta/manifest.json; OTA_CHANNEL=Beta;; esac
           # esphome.project.version must equal the manifest "version" (tag minus 'v'), or the
           # HA update entity never clears. Non-tag builds keep the "dev" default from base.yaml.
           FW_VERSION=dev
           case "${GITHUB_REF:-}" in refs/tags/v*) FW_VERSION="${GITHUB_REF#refs/tags/v}";; esac
-          ARGS=(-s ota_manifest_url "$MANIFEST_URL" -s fw_version "$FW_VERSION")
+          ARGS=(-s ota_manifest_url "$MANIFEST_URL" -s ota_channel "$OTA_CHANNEL" -s fw_version "$FW_VERSION")
           esphome "${ARGS[@]}" config heatwhisper_esp32.yaml
           esphome "${ARGS[@]}" config heatwhisper_pico_w.yaml
           esphome "${ARGS[@]}" config heatwhisper_esp32_s3_rs485.yaml

@@ -1,0 +1,10 @@
+# Universal browser-flashable security profile: Home Assistant automatically
+# provisions a unique 32-byte Noise encryption key on first Add. No web_server
+# entity-control UI, no network firmware upload OTA, no fallback AP/captive portal.
+api:
+  encryption: {}
+provisioning:
+  timeout: 15min
+improv_serial:
+heatwhisper:
+  security_profile: universal

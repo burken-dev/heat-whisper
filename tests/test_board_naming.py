@@ -32,9 +32,11 @@ def test_default_register_count_synced_across_docs_and_config():
     html = open(os.path.join(REPO, "index.html")).read()
     base = open(os.path.join(REPO, "packages", "base.yaml")).read()
     assert "17 registers" in readme
-    assert "17 defaults" in html and "18 defaults" not in html
-    assert "17 entities" in base and "18 entities" not in base
-    # Exact HA entity IDs documented in README for key optimizer entities
+    flat_html = " ".join(html.split())
+    flat_base = " ".join(base.split())
+    assert "17 model-supported default sensors" in flat_html and "18 defaults" not in html
+    assert "17 model-supported registers" in flat_base and "18 entities" not in base
+    # Exact HA entity IDs documented in README for conservative default entities
     for eid in (
         "sensor.heatwhisper_bt1_outdoor",
         "sensor.heatwhisper_supply_temp_s1",
@@ -42,13 +44,25 @@ def test_default_register_count_synced_across_docs_and_config():
         "sensor.heatwhisper_calculated_supply",
         "sensor.heatwhisper_electrical_addition_power",
         "sensor.heatwhisper_operating_priority",
-        "number.heatwhisper_degree_minutes",
-        "number.heatwhisper_heat_offset_s1",
-        "select.heatwhisper_hot_water_comfort_mode",
-        "select.heatwhisper_temporary_lux",
-        "switch.heatwhisper_allow_additive_heating",
-        "switch.heatwhisper_allow_heating",
-        "switch.heatwhisper_hot_water_production",
+        "sensor.heatwhisper_degree_minutes",
+        "sensor.heatwhisper_heat_offset_s1",
+        "sensor.heatwhisper_hot_water_comfort_mode",
+        "sensor.heatwhisper_temporary_lux",
+        "sensor.heatwhisper_allow_additive_heating",
+        "sensor.heatwhisper_allow_heating",
+        "sensor.heatwhisper_hot_water_production",
     ):
         assert eid in readme, f"missing {eid} in README.md"
     assert "doens't" not in readme and "forcast" not in readme
+
+
+def test_public_docs_match_universal_flow():
+    html = " ".join(open(os.path.join(REPO, "index.html")).read().split())
+    base = " ".join(open(os.path.join(REPO, "packages", "base.yaml")).read().split())
+    assert html.count("Improv over USB") >= 2
+    assert "fallback AP" not in html and "captive portal" not in html
+    assert "click <b>Add</b> within 15 minutes of boot" in html
+    assert "Unlock Register Picker" in html
+    assert "reboots once automatically" in html
+    assert "17 model-supported registers, all sensors until CONTROL + explicit opt-in" in base
+    assert "CONTROL + explicit opt-in" in base

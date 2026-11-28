@@ -12,20 +12,20 @@
 <ol>
 <li><b>Wire power only</b> (leave the pump RS485 disconnected for now). Waveshare ESP32-S3 RS485-CAN: USB-C for flashing, 7–36V screw terminals for running, 120Ω jumper ON for a single-drop bus.</li>
 <li><b>Flash:</b> plug in via USB, click Install, pick the port. The manifest picks ESP32 vs ESP32-S3 automatically. Use <code>https://&lt;user&gt;.github.io/heat-whisper/</code> or <code>python3 -m http.server</code> locally (WebSerial needs HTTPS or localhost, Chrome/Edge).</li>
-<li><b>Wi-Fi:</b> after flashing, click <b>Configure Wi-Fi</b> in the Install dialog (Improv over USB). Skipped it? Join the fallback AP <code>HeatWhisper</code> (password <code>heatwhisper01</code>) and pick your network in the captive portal.</li>
-<li><b>Connect the pump:</b> wire pump A/B to the onboard screw terminals, power up. The bridge autodetects the NIBE model from its announcement — no model setting, no Modbus vs NIBE choice.</li>
-<li><b>Pump menu 5.2</b> (service menu, hold Back 7s): <code>Modbus ON</code> (required for F-series telemetry & auto-detection). Leave all RMU systems OFF — the bridge emulates MODBUS40 (0x20). Check <code>http://&lt;node&gt;/heatwhisper/registers</code> for live model detection.</li>
-<li><b>Home Assistant:</b> Settings → Devices &amp; Services → ESPHome — the node appears automatically (no API key on factory image). Click Add.</li>
-<li><b>Pick registers (optional):</b> open <code>http://&lt;node&gt;/heatwhisper/registers</code>, check what to expose (17 defaults, max 50), save, reboot.</li>
+<li><b>Wi-Fi:</b> after flashing, click <b>Configure Wi-Fi</b> in the Install dialog (Improv over USB). Wi-Fi setup is USB-only; if you skipped it, repeat Improv over USB.</li>
+<li><b>Connect the pump:</b> wire pump A/B to the onboard screw terminals, power up. The bridge autodetects the NIBE model from its announcement and reboots once automatically to expose all 17 model-supported default sensors.</li>
+<li><b>Pump menu 5.2</b> (service menu, hold Back 7s): <code>Modbus ON</code> (required for F-series telemetry &amp; auto-detection). Leave all RMU systems OFF — the bridge emulates MODBUS40 (0x20).</li>
+<li><b>Home Assistant:</b> Settings → Devices &amp; Services → ESPHome — click <b>Add</b> within 15 minutes of boot (power-cycle if the window expired). Home Assistant automatically provisions a unique API encryption key and locks the device to your Home Assistant instance.</li>
+<li><b>Pick registers or enable control (optional):</b> turn ON <b>Unlock Register Picker</b> in Home Assistant (auto-locks after 15 min), open <code>http://&lt;node&gt;/heatwhisper/registers</code>, enable control or check registers (up to 50), save, and press <b>Restart HeatWhisper</b> in Home Assistant.</li>
 </ol>
 <esp-web-install-button manifest="./manifest.json"></esp-web-install-button>
 <h2>Pico W (no WebSerial — RP2040 not supported by ESP Web Tools)</h2>
 <ol>
 <li>Download <code>heatwhisper_pico_w.uf2</code> from the latest GitHub Release.</li>
 <li>Hold BOOTSEL, plug in USB, drop the <code>.uf2</code> onto the mass-storage drive.</li>
-<li>Join Wi-Fi via fallback AP <code>HeatWhisper</code> + captive portal, then add in HA as above.</li>
+<li>Configure Wi-Fi with Improv over USB, then click <b>Add</b> in Home Assistant within 15 minutes of boot to provision API encryption.</li>
 </ol>
-<p>Advanced: Modbus-RTU (MODBUS40 accessory, Lambda/Thermia/…) needs no recompile — open <code>http://&lt;node&gt;/heatwhisper/registers</code>, pick the model under Modbus-RTU setup, Detect &amp; save, reboot. Troubleshooting: no values → check wiring/A-B swap, then open <code>http://&lt;node&gt;</code> logs; writes ignored below addr 20000 is by design.</p>
+<p>Advanced: picker-based Modbus-RTU mode changes require a known active model and <b>Unlock Register Picker</b> ON in Home Assistant. For a fresh or unknown NIBE MODBUS40 install, set <code>protocol</code> and <code>model</code> in YAML and flash. Other JSON maps are reference-only in P0. Troubleshooting: no values → check wiring/A-B swap, check Home Assistant logs; writes ignored below addr 20000 is by design.</p>
 <p>Beta testers: flash from <a href="./beta/">/beta/</a> or download <code>.ota.bin</code> from the latest <code>-beta</code> pre-release.</p>
 </body>
 </html>

@@ -236,7 +236,7 @@ def test_curated_tier_sets_valid_and_disjoint():
     from components.heatwhisper.registers import (
         DEFAULT_ENABLED, HIGH_RISK_REGS, STANDARD_CONTROL_REGS,
         TIER_ADVANCED, TIER_HIGH_RISK, TIER_RO, TIER_STANDARD,
-        _by_reg, register_tier,
+        register_tier,
     )
     assert STANDARD_CONTROL_REGS
     assert HIGH_RISK_REGS
@@ -250,9 +250,12 @@ def test_curated_tier_sets_valid_and_disjoint():
     assert not (STANDARD_CONTROL_REGS - all_addrs)
     assert not (HIGH_RISK_REGS - all_addrs)
 
-    by_reg = _by_reg(models)
+    # factory-default tiers are pinned against the fallback reference map;
+    # other brands may legitimately mark the same addresses differently.
+    from components.heatwhisper.registers import FALLBACK_REFERENCE_MODEL
+    ref = {int(r["register"]): r for r in models[FALLBACK_REFERENCE_MODEL]}
     for addr in DEFAULT_ENABLED:
-        r = by_reg[str(addr)]
+        r = ref[addr]
         if r.get("mode") == "R/W":
             assert register_tier(addr, "R/W") == TIER_STANDARD, addr
         else:
@@ -269,13 +272,17 @@ def test_curated_tier_sets_valid_and_disjoint():
 
 def test_catalog_header_has_all_tiers_and_nonzero_strs():
     cat = open(CAT_H).read()
-    meta_block = cat.split("HW_META[] = {", 1)[1].split("};", 1)[0]
-    tiers = {int(m.group(1)) for m in re.finditer(r"\{\d+,-?\d+,\d+,(\d+),", meta_block)}
+    # HwMeta rows live in per-model arrays; title/unit/options use shared-pool indices.
+    row_re = re.compile(
+        r'\{(\d+),(-?\d+),(\d+),(\d+),(-?\d+),(-?\d+),(\d+),(\d+),'
+        r'\d+,\d+,(\d+),(\d+),(\d+),-?\d+,\d+\}')
+    rows = list(row_re.finditer(cat))
+    tiers = {int(m.group(4)) for m in rows}
     assert tiers == {0, 1, 2, 3}, f"expected tiers {{0,1,2,3}}, got {tiers}"
 
-    strs_block = cat.split("HW_STRS[] = {", 1)[1].split("};", 1)[0]
-    nonzero = re.search(r"\{\d+,[1-9]\d*,[1-9]\d*,[1-9]\d*\}", strs_block)
-    assert nonzero is not None, "HW_STRS lost non-zero unit/device_class indices"
+    strs = [m.groups()[8:11] for m in rows]
+    assert any(int(dc) and int(uom) and int(sc) for dc, uom, sc in strs), \
+        "catalog lost non-zero unit/device_class indices"
 
 
 def test_heatwhisper_wires_safety_and_picker_ui():

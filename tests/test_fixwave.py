@@ -8,13 +8,13 @@ HDR = open(os.path.join(REPO, "components", "heatwhisper", "heatwhisper.h")).rea
 INIT = open(os.path.join(REPO, "components", "heatwhisper", "__init__.py")).read()
 
 
-def test_factory_sensors_carry_stock_filters():
-    # mirrors codegen for `delta: 0.1 / throttle: 60s / heartbeat: 5min`
+def test_factory_sensors_carry_stock_filters_without_heartbeat():
+    # Stale telemetry is invalidated explicitly; never republish it on a timer.
     body = CPP.split("void HeatWhisperComponent::create_entities")[1].split("void HeatWhisperComponent::setup")[0]
     assert "set_filters" in body
     assert "DeltaFilter(0.1f, 0.0f, std::numeric_limits<float>::infinity(), 0.0f)" in body
     assert "ThrottleFilter(60000)" in body
-    assert "HeartbeatFilter(300000)" in body
+    assert "HeartbeatFilter" not in body
     assert 'cg.add_define("USE_SENSOR_FILTER")' in INIT
 
 
