@@ -18,6 +18,7 @@ All notable changes to HeatWhisper are documented in this file.
 - Write lifecycle tracker (`HeatWhisper Last Write Register`, `HeatWhisper Last Write Status`) only reports `CONFIRMED` on real register readback, never on speculative transmit/ACK.
 - Rollover-safe bus freshness (`HeatWhisper Bus Healthy`, `HeatWhisper Bus Age Seconds`) marks telemetry `Unavailable` and blocks writes after 120s without fresh NIBE frames (30s for Modbus-RTU), recovering cleanly even on identical values.
 - Startup alarm reset removed; `Reset Heat Pump Alarm` is explicit, `CONTROL` + native NIBE (`protocol 0`) + healthy-bus gated.
+- One-shot exception after firmware updates: a reboot armed by a completed OTA automatically clears a latched alarm only when the live `45001` reading is exactly `251` (MODBUS40 comm loss); any other alarm is left for the user, and ordinary boots never auto-reset.
 - Unified ESPHome node identity (`name: heat-whisper`, `friendly_name: HeatWhisper`) across ESP32, ESP32-S3 RS485, and Pico W boards; first known `0x6D` model discovery triggers one automatic reboot from fallback mode.
 
 ### Validation, Scope & Documentation (P1)

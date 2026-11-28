@@ -94,6 +94,14 @@ bool HeatWhisperComponent::save_selection(const uint16_t *addrs, uint16_t n, uin
 }
 static const uint32_t HW_GRANT_TYPE = 0x68776367UL;  // "hwcg": control grant only, never mode
 static const uint32_t HW_MODE_TYPE = 0x68776D6FUL;  // keep: runtime mode survives OTA
+static const uint32_t HW_OTA_ALARM_TYPE = 0x68776F41UL;  // "hwoA": OTA-caused alarm-251 reset, one-shot
+struct HeatWhisperOtaAlarm {
+  uint32_t version{1};
+  uint8_t pending{0};
+  uint8_t reserved[3]{};
+};
+static_assert(sizeof(HeatWhisperOtaAlarm{}) == 8, "OTA alarm flag layout");
+static constexpr int32_t kModbusCommAlarm = 251;  // 45001 raw: MODBUS40 comm loss
 bool HeatWhisperComponent::load_mode(HeatWhisperMode *out) {
   ESPPreferenceObject pref = global_preferences->make_preference<HeatWhisperMode>(HW_MODE_TYPE, true);
   if (!pref.load(out) || out->version != 1 || out->mode > 1) return false;
@@ -288,6 +296,44 @@ bool HeatWhisperComponent::request_alarm_reset() {
   queue_write(45171, 1, false);
   return true;
 }
+void HeatWhisperComponent::schedule_ota_reboot() {
+  ota_reboot_pending_.store(true);
+  if (modbus_) return;  // alarm reset is native-NIBE only; leave no stale flag
+  HeatWhisperOtaAlarm flag{};
+  flag.version = 1;
+  flag.pending = 1;
+  ESPPreferenceObject pref = global_preferences->make_preference<HeatWhisperOtaAlarm>(HW_OTA_ALARM_TYPE, true);
+  pref.save(&flag);
+}
+void HeatWhisperComponent::load_ota_alarm_flag_() {
+  ota_alarm_reset_pending_ = false;
+  HeatWhisperOtaAlarm flag{};
+  ESPPreferenceObject pref = global_preferences->make_preference<HeatWhisperOtaAlarm>(HW_OTA_ALARM_TYPE, true);
+  if (!pref.load(&flag) || flag.version != 1) return;
+  ota_alarm_reset_pending_ = flag.pending != 0;
+  if (modbus_ && ota_alarm_reset_pending_) consume_ota_alarm_flag_();
+}
+bool HeatWhisperComponent::consume_ota_alarm_flag_() {
+  bool was = ota_alarm_reset_pending_;
+  ota_alarm_reset_pending_ = false;
+  HeatWhisperOtaAlarm flag{};
+  flag.version = 1;
+  ESPPreferenceObject pref = global_preferences->make_preference<HeatWhisperOtaAlarm>(HW_OTA_ALARM_TYPE, true);
+  pref.save(&flag);
+  return was;
+}
+// One-shot: after an OTA the pump may latch 251 while we were offline.
+// Clear only when the live alarm reads exactly 251; any other value
+// consumes the flag and leaves the alarm for the user.
+void HeatWhisperComponent::maybe_reset_ota_alarm_() {
+  if (!ota_alarm_reset_pending_ || last_alarm_raw_ < 0) return;
+  int32_t alarm = last_alarm_raw_;
+  consume_ota_alarm_flag_();
+  if (alarm != kModbusCommAlarm) return;
+  if (request_alarm_reset()) {
+    ESP_LOGW("heatwhisper", "Clearing expected Modbus comm alarm (251) after firmware update");
+  }
+}
 
 // apply_runtime_mode_: flash override wins over codegen; runs before entities
 // so list_json_/create_entities see the effective mode. Nibe (0) clears any
@@ -472,6 +518,7 @@ void HeatWhisperComponent::setup() {
   apply_runtime_mode_();
   if (!model_.empty()) activate_model_(model_);  // codegen pin or NVS override
   load_grant_();
+  load_ota_alarm_flag_();
   fallback_entities_ = !model_known_;
   create_entities();  // unpinned setup immediately exposes conservative fallback sensors
 }
@@ -867,6 +914,7 @@ void HeatWhisperComponent::on_frame_(const uint8_t *f, uint8_t n) {
               f, n, [this](uint16_t addr) { return this->meta_for(addr); },
               [this](uint16_t addr, float v) { this->on_value(addr, v); })) {
         record_bus_success_();
+        maybe_reset_ota_alarm_();
       }
     }
   } else if (f[3] == 0xEE && f[2] == kModbus40Addr) {
@@ -902,6 +950,7 @@ void HeatWhisperComponent::on_value(uint16_t addr, float v) {
   const HwMeta *meta = meta_for(addr);
   float f = (meta != nullptr && meta->factor) ? (float) meta->factor : 1.0f;
   int32_t raw = (int32_t) std::lround(v * f);
+  if (addr == 45001) last_alarm_raw_ = raw;
   writes_.record_known(addr, raw);
   write_status_.confirmed(addr, raw);
   for (auto *s : sensors_) {
