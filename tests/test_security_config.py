@@ -81,7 +81,7 @@ def factory_configs(component_source, tmp_path_factory):
     return configs
 
 
-def _write_fixture(directory, board, profile, component_source):
+def _write_fixture(directory, board, profile, component_source, *, manual_uf2=False):
     directory.mkdir(parents=True, exist_ok=True)
     config = directory / f"{directory.name}.yaml"
     secrets_file = directory / "secrets.yaml"
@@ -110,6 +110,7 @@ def _write_fixture(directory, board, profile, component_source):
         f"  - source:\n"
         f"      type: local\n"
         f"      path: {component_source}\n"
+        + ("\nota: !remove\n" if manual_uf2 else "")
     )
     return config
 
@@ -136,16 +137,19 @@ def _assert_factory(config, *, public_update):
         assert "http_request" not in config
 
 
-def _assert_adopted(config):
+def _assert_adopted(config, *, native_ota=True):
     assert config["heatwhisper"]["security_profile"] == "adopted"
     assert "encryption" in config["api"]
     key = config["api"]["encryption"]["key"]
     assert key and "YOUR_" not in key
     assert len(base64.b64decode(key, validate=True)) == 32
-    assert config.get("ota")
-    assert [item["platform"] for item in config["ota"]] == ["esphome"]
-    assert "encryption" in config["ota"][0]
-    assert config["ota"][0]["encryption"]["key"] == key
+    if native_ota:
+        assert config.get("ota")
+        assert [item["platform"] for item in config["ota"]] == ["esphome"]
+        assert "encryption" in config["ota"][0]
+        assert config["ota"][0]["encryption"]["key"] == key
+    else:
+        assert "ota" not in config
     assert config["web_server"]["ota"] is False
     assert "auth" in config["web_server"]
     auth = config["web_server"]["auth"]
@@ -165,6 +169,13 @@ def test_factory_esp_boards_are_read_only_with_public_pull_update_only(board, fa
 
 def test_factory_pico_is_usb_only_without_network_ota(factory_configs):
     _assert_factory(factory_configs["heatwhisper_pico_w.yaml"], public_update=False)
+
+
+def test_adopted_pico_keeps_web_security_without_network_ota(tmp_path, component_source):
+    config = _resolve(_write_fixture(
+        tmp_path / "adopted-pico", "heatwhisper_pico_w.yaml", "adopted",
+        component_source, manual_uf2=True))
+    _assert_adopted(config, native_ota=False)
 
 
 @pytest.fixture(scope="module")

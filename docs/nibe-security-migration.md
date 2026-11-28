@@ -84,12 +84,19 @@ Adoption is one serial USB reflash of the personalized adopted application, not
 a network transition:
 
 ```bash
-esphome run --device /dev/ttyUSB0 heatwhisper_esp32.yaml
+esphome run --device /dev/ttyUSB0 heatwhisper_esp32_adopted.yaml
 ```
 
-Use the matching S3 or Pico configuration when applicable. Replace
-`/dev/ttyUSB0` with the board's serial port. For Pico W, compile the personalized
-configuration and copy its `.uf2` to the board in BOOTSEL mode instead.
+Use the generated adopted YAML created above (for example
+`heatwhisper_esp32_adopted.yaml`). **Do not point this command at the checked-in
+`heatwhisper_esp32.yaml` or any public factory file**: those include
+`security_factory.yaml` and `ota_update.yaml` and would reflash the device into
+factory mode.
+
+Use the matching generated S3 or Pico adopted configuration when applicable.
+Replace `/dev/ttyUSB0` with the board's serial port. For Pico W, compile the
+personalized configuration and copy its `.uf2` to the board in BOOTSEL mode
+instead.
 
 **Do not use ESP Web Tools for adoption.** It consumes public factory artifacts,
 not a personalized encrypted native-API image, and cannot perform the required
