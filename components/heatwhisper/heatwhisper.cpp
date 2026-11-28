@@ -185,6 +185,14 @@ bool HeatWhisperComponent::register_write_allowed(uint16_t addr) const {
   return can_write(security_mode(), model_known_, bus_healthy(), meta->rw);
 }
 
+bool HeatWhisperComponent::request_alarm_reset() {
+  if (security_mode() != SecurityMode::CONTROL || is_modbus() || !register_write_allowed(45171)) {
+    return false;
+  }
+  queue_write(45171, 1, false);
+  return true;
+}
+
 // apply_runtime_mode_: flash override wins over codegen; runs before entities
 // so list_json_/create_entities see the effective mode. Nibe (0) clears any
 // stale codegen model so "not heard yet" reads correctly.
@@ -336,6 +344,13 @@ void HeatWhisperComponent::create_entities() {
     }
     used_hashes.push_back(hash);
   }
+  if (control_enabled() && !is_modbus()) {
+    auto *reset = new HeatWhisperAlarmResetButton();
+    reset->set_parent(this);
+    const char *title = "Reset Heat Pump Alarm";
+    App.register_button(reset, title, fnv1_hash_object_id(title, strlen(title)),
+                        (uint32_t) ENTITY_CATEGORY_CONFIG << ENTITY_FIELD_ENTITY_CATEGORY_SHIFT);
+  }
 }
 void HeatWhisperComponent::setup() {
   if (flow_pin_ != nullptr) {
@@ -349,9 +364,6 @@ void HeatWhisperComponent::setup() {
     create_entities();
   } else {
     detect_start_ = millis();  // unpinned: loop() creates fallback sensors after the timeout
-  }
-  if (!modbus_) {
-    queue_write(45171, 1, false);  // Reset startup alarm (matches NibePi sendQueue)
   }
 }
 static std::string hw_hex(const uint8_t *d, size_t n) {
@@ -762,6 +774,9 @@ void HeatWhisperSwitch::write_state(bool state) {
   parent_->queue_write(addr_, state ? 1 : 0);
   publish_state(state);
 }
+void HeatWhisperAlarmResetButton::press_action() {
+  if (parent_ != nullptr) parent_->request_alarm_reset();
+}
 void HeatWhisperNumber::control(float value) {
   if (parent_ == nullptr) return;
   float v = value;
@@ -928,7 +943,10 @@ void HeatWhisperPickerHandler::handleRequest(AsyncWebServerRequest *request) {
       return;
     }
     if (url == ESPHOME_F("/heatwhisper/reset_alarm")) {
-      this->parent_->queue_write(45171, 1, false);
+      if (!this->parent_->request_alarm_reset()) {
+        request->send(403, "text/plain", "alarm reset requires active NIBE control and a healthy pump connection");
+        return;
+      }
       request->send(200, "text/plain", "alarm reset queued");
       return;
     }

@@ -108,7 +108,7 @@ struct TestPicker {
 static void reset_all() {
   stub_pref_store().clear();
   stub_millis = 0;
-  App.sensors.clear(); App.numbers.clear(); App.switches.clear(); App.selects.clear();
+  App.sensors.clear(); App.numbers.clear(); App.switches.clear(); App.selects.clear(); App.buttons.clear();
 }
 
 static ControlGrant valid_grant(const char *model = "F750", uint8_t protocol = 0,
@@ -270,6 +270,85 @@ int main() {
     assert(!stored_grant_valid());  // known boot-time protocol mismatch is cleared immediately
     assert(wrong_protocol.security_mode() == SecurityMode::ADOPTED);
     assert(!stored_grant_valid());
+  }
+
+  // 4b. Alarm reset is explicit, CONTROL+NIBE only, and stale-bus aware.
+  {
+    reset_all();
+    TestHW factory;
+    factory.set_model("F750");
+    factory.setup();
+    assert(!factory.request_alarm_reset());
+    assert(factory.writes_.empty());
+    assert(App.buttons.empty());
+    TestPicker factory_picker(&factory);
+    assert(factory_picker.post("/heatwhisper/reset_alarm", {}) == 403);
+
+    reset_all();
+    TestHW adopted;
+    adopted.set_security_profile(SecurityProfile::ADOPTED);
+    adopted.set_model("F750");
+    adopted.setup();
+    assert(!adopted.request_alarm_reset());
+    assert(adopted.writes_.empty());
+    assert(App.buttons.empty());
+    TestPicker adopted_picker(&adopted);
+    assert(adopted_picker.post("/heatwhisper/reset_alarm", {}) == 403);
+
+    reset_all();
+    store_grant(valid_grant());
+    TestHW control;
+    control.set_security_profile(SecurityProfile::ADOPTED);
+    control.set_model("F750");
+    control.setup();
+    assert(control.security_mode() == SecurityMode::CONTROL);
+    assert(App.buttons.size() == 1);
+    assert(!control.request_alarm_reset());  // no fresh pump response yet
+    hear_model(control, "F750");
+    assert(control.request_alarm_reset());
+    assert(control.writes_.size() == 1);
+    assert(control.writes_.front().addr == 45171 && control.writes_.front().raw == 1);
+    control.writes_.pop_sent();
+
+    App.buttons.front()->press();
+    assert(control.writes_.size() == 1);
+    assert(control.writes_.front().addr == 45171 && control.writes_.front().raw == 1);
+    control.writes_.pop_sent();
+
+    TestPicker picker(&control);
+    assert(picker.post("/heatwhisper/reset_alarm", {}) == 200);
+    assert(picker.last_body_ == "alarm reset queued");
+    assert(picker.post("/heatwhisper/reset_alarm", {}) == 200);
+    assert(control.writes_.size() == 2);  // one-shot resets bypass dedupe
+
+    control.revoke_control_grant();
+    assert(!control.request_alarm_reset());
+    App.buttons.front()->press();
+    assert(control.writes_.empty());
+
+    reset_all();
+    store_grant(valid_grant("F750", 1));
+    TestHW modbus;
+    modbus.set_security_profile(SecurityProfile::ADOPTED);
+    modbus.set_protocol_is_modbus(true);
+    modbus.set_model("F750");
+    modbus.setup();
+    assert(modbus.security_mode() == SecurityMode::CONTROL);
+    assert(!modbus.request_alarm_reset());
+    assert(modbus.writes_.empty());
+    assert(App.buttons.empty());
+    TestPicker modbus_picker(&modbus);
+    assert(modbus_picker.post("/heatwhisper/reset_alarm", {}) == 403);
+
+    reset_all();
+    store_grant(valid_grant());
+    TestHW autodetect;
+    autodetect.set_security_profile(SecurityProfile::ADOPTED);
+    autodetect.setup();
+    assert(App.buttons.empty());
+    hear_model(autodetect, "F750");
+    assert(autodetect.security_mode() == SecurityMode::CONTROL);
+    assert(App.buttons.size() == 1);
   }
 
   // 5. A changed 0x6D announcement invalidates CONTROL immediately.
@@ -601,7 +680,7 @@ def test_component_wires_control_authorization():
     assert '#include "control_grant.h"' in hdr
     for api in ("set_security_profile", "security_profile() const", "security_mode() const",
                 "control_enabled() const", "enable_control", "invalidate_control_grant",
-                "revoke_control_grant", "register_write_allowed"):
+                "revoke_control_grant", "register_write_allowed", "request_alarm_reset"):
         assert api in hdr, f"missing component API: {api}"
     assert "SecurityProfile security_profile_{SecurityProfile::FACTORY}" in hdr
 
@@ -625,7 +704,8 @@ def test_component_wires_control_authorization():
     assert "revoke_control_grant()" in announce
 
 
-def test_startup_alarm_reset_is_authorization_gated():
-    # Task 3 gates the existing reset call; Task 5 removes it entirely.
-    hdr = open(HDR).read()
-    assert "register_write_allowed(addr)" in hdr.split("void queue_write")[1].split("void add_sensor")[0]
+def test_startup_alarm_reset_is_removed():
+    cpp = open(CPP).read()
+    setup = cpp.split("void HeatWhisperComponent::setup")[1] \
+                .split("static std::string hw_hex")[0]
+    assert "queue_write(45171" not in setup

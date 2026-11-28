@@ -6,7 +6,7 @@ from esphome.components import uart, web_server_base
 from .registers import (generate_catalog_header, MAX_SELECTION,
                          canon_unit, device_class_for_unit)
 CODEOWNERS = ["@andreas"]
-AUTO_LOAD = ["sensor", "number", "switch", "select", "web_server_base"]  # boot factory new entities; no YAML platforms required
+AUTO_LOAD = ["sensor", "number", "switch", "select", "button", "web_server_base"]  # runtime entities; no YAML platforms required
 heatwhisper_ns = cg.esphome_ns.namespace("heatwhisper")
 HeatWhisper = heatwhisper_ns.class_("HeatWhisperComponent", cg.Component, uart.UARTDevice)
 HeatWhisperPickerHandler = heatwhisper_ns.class_("HeatWhisperPickerHandler", cg.Component)
@@ -115,3 +115,4 @@ async def to_code(config):
         CORE.register_platform_component("number", var)
         CORE.register_platform_component("switch", var)
         CORE.register_platform_component("select", var)
+    CORE.register_platform_component("button", var)

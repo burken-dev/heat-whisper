@@ -25,6 +25,7 @@ select:
     entity_category: config
 
 # HeatWhisper. Native API is primary; MQTT is opt-in only (see bottom).
+# The pump alarm-reset button is registered at runtime only in CONTROL mode.
 heatwhisper:
   id: heatwhisper_bridge
   uart_id: heatwhisper_uart

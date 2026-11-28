@@ -215,6 +215,21 @@ class Switch {
 }  // namespace switch_
 }  // namespace esphome
 """,
+    "esphome/components/button/button.h": """\
+#pragma once
+#include <cstdint>
+enum EntityCategory : uint8_t { ENTITY_CATEGORY_NONE = 0, ENTITY_CATEGORY_CONFIG = 1 };
+static constexpr uint8_t ENTITY_FIELD_ENTITY_CATEGORY_SHIFT = 26;
+namespace esphome::button {
+class Button {
+  public:
+    virtual ~Button() = default;
+    void press() { press_action(); }
+  protected:
+    virtual void press_action() = 0;
+};
+}  // namespace esphome::button
+""",
     "esphome/core/application.h": """\
 #pragma once
 #include <cstdint>
@@ -224,14 +239,17 @@ class Switch {
 #include "esphome/components/number/number.h"
 #include "esphome/components/select/select.h"
 #include "esphome/components/switch/switch.h"
+#include "esphome/components/button/button.h"
 namespace esphome {
 class Application {
  public:
   std::vector<std::string> sensors, numbers, switches, selects;
+  std::vector<button::Button *> buttons;
   void register_sensor(sensor::Sensor *, const char *title, uint32_t, uint32_t) { sensors.push_back(title); }
   void register_number(number::Number *, const char *title, uint32_t, uint32_t) { numbers.push_back(title); }
   void register_switch(switch_::Switch *, const char *title, uint32_t, uint32_t) { switches.push_back(title); }
   void register_select(select::Select *, const char *title, uint32_t, uint32_t) { selects.push_back(title); }
+  void register_button(button::Button *button, const char *, uint32_t, uint32_t) { buttons.push_back(button); }
 };
 inline Application App;
 }  // namespace esphome
@@ -314,7 +332,7 @@ static std::string json_row(const std::string &j, const char *addr_key) {
 }
 
 static void reset_app() {
-  App.sensors.clear(); App.numbers.clear(); App.switches.clear(); App.selects.clear();
+  App.sensors.clear(); App.numbers.clear(); App.switches.clear(); App.selects.clear(); App.buttons.clear();
 }
 static size_t entity_count() {
   return App.sensors.size() + App.numbers.size() + App.switches.size() + App.selects.size();

@@ -7,6 +7,7 @@
 #include "esphome/components/number/number.h"
 #include "esphome/components/select/select.h"
 #include "esphome/components/switch/switch.h"
+#include "esphome/components/button/button.h"
 #include "esphome/core/preferences.h"
 #include "esphome/core/application.h"
 #include "catalog.h"
@@ -68,6 +69,13 @@ class HeatWhisperSwitch : public esphome::switch_::Switch, public esphome::Compo
  protected:
   HeatWhisperComponent *parent_{nullptr};
   uint16_t addr_{0};
+};
+class HeatWhisperAlarmResetButton : public esphome::button::Button {
+  public:
+    void set_parent(HeatWhisperComponent *p) { parent_ = p; }
+  protected:
+    void press_action() override;
+    HeatWhisperComponent *parent_{nullptr};
 };
 // HeatWhisperSelection + HeatWhisperSelectionV1 live in safety.h (with per-slot ro_mask).
 // Runtime Modbus override: YAML stays default nibe; picker saves {mode,model}
@@ -142,6 +150,7 @@ class HeatWhisperComponent : public esphome::Component, public esphome::uart::UA
   void invalidate_control_grant() const;
   void revoke_control_grant();
   bool register_write_allowed(uint16_t addr) const;
+  bool request_alarm_reset();
   bool bus_healthy() const;
   virtual void on_value(uint16_t addr, float v);  // fans out to entities (Task 5)
   const std::string &get_model() const { return model_; }

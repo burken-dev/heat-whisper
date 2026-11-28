@@ -21,3 +21,4 @@ button:
   - platform: restart
     name: "Restart HeatWhisper"
     entity_category: config
+# The pump alarm-reset button is created by the component only in CONTROL mode.
