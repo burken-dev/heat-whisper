@@ -1,0 +1,35 @@
+name: Security Report Guidance
+description: Notice — report security vulnerabilities privately via GitHub Security Advisories
+title: "[Security]: DO NOT POST PUBLICLY — use Security Advisories"
+labels: ["security"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **Please do not submit public issues for security vulnerabilities.**
+        Use **Security → Advisories → Report a vulnerability** on GitHub instead (see `SECURITY.md`).
+  - type: input
+    id: model
+    attributes:
+      label: Pump model & transport (for non-sensitive triage)
+      placeholder: e.g., NIBE F750 (native NIBE)
+  - type: input
+    id: pump_firmware
+    attributes:
+      label: Pump firmware
+  - type: input
+    id: board
+    attributes:
+      label: Board
+  - type: input
+    id: fw_version
+    attributes:
+      label: HeatWhisper version
+  - type: input
+    id: security_mode
+    attributes:
+      label: Security profile / Security Mode
+  - type: textarea
+    id: diagnostics
+    attributes:
+      label: Redacted non-sensitive summary (only if already disclosed)

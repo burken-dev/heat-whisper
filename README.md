@@ -129,13 +129,15 @@ Registers are categorized into four safety tiers (`Read-only`, `Control`, `Insta
 
 The page also holds the other runtime settings (all saved to flash, reboot to apply): NIBE model pin / Autodetect, Modbus-RTU setup (see below), **Disable Pump Control**, and `Reset pump alarm`. Alarm reset is explicit, writes `1` to `45171` without deduplication, and is available in **CONTROL + native NIBE (protocol 0) only** with a healthy bus. Startup never resets alarms automatically.
 
-### Security & Hardening
+### Security, Hardening & Support Policy
 
-HeatWhisper uses a three-state security model (`UNCLAIMED` → `CLAIMED` → `CONTROL`):
-- **Single-flash encrypted pairing:** Home Assistant provisions a unique per-device Noise API key over ESPHome's `provisioning:` window (15 min from boot). Once claimed, unauthenticated LAN clients cannot talk to the native API, and port 80 does not expose ESPHome's generic `web_server` REST endpoints.
-- **HA-gated configuration:** Register picker edits, mode switches, and control enablement/disablement require **Unlock Register Picker** to be turned ON from encrypted Home Assistant (auto-locks after 15 minutes).
-- **No rogue firmware uploads:** Universal ESP32/S3 firmware disables native/web upload OTA and keeps only the manual **Firmware Update** entity pulling signed-over-HTTPS GitHub Releases (Pico W stays manual `.uf2`).
-- **Optional hardened YAML profile:** Users who compile locally and want zero public HTTP update paths can include `packages/security_hardened.yaml` (static `!secret heatwhisper_api_key` shared with encrypted native OTA, no `ota_update.yaml`).
+- **Not for internet exposure:** HeatWhisper is strictly for a trusted local LAN/VLAN with Home Assistant. Never expose ports `80` or `6053` to the internet or untrusted networks; see [SECURITY.md](SECURITY.md) for reporting vulnerabilities privately.
+- **Three-state security model (`UNCLAIMED` → `CLAIMED` → `CONTROL`):**
+  - `UNCLAIMED`: initial boot before Home Assistant provisions an API Noise key (15-min `provisioning:` window). All exposed registers stay read-only sensors; port-80 picker edits return `403`.
+  - `CLAIMED`: Home Assistant has provisioned a unique 32-byte Noise API key. Unauthenticated LAN API clients are blocked; port-80 picker edits, mode changes, and control enablement stay locked until **Unlock Register Picker** is turned ON in Home Assistant (auto-locks after 15 minutes).
+  - `CONTROL`: explicitly confirmed in the unlocked picker (followed by reboot); even then, default registers stay sensors unless explicitly saved as writable.
+- **USB-only provisioning/recovery & update trust boundary:** There is no fallback AP, captive portal, or native/web firmware upload OTA on universal images. Wi-Fi setup and key recovery use **Improv over USB** or USB erase/reflash. Universal ESP32/S3 builds keep manual **Firmware Update** pulling releases over HTTPS from GitHub Pages (`MD5` corruption check); Pico W uses manual `.uf2`. Power users compiling locally who want static secrets (`!secret heatwhisper_api_key`) and encrypted native OTA without `http_request` can use `packages/security_hardened.yaml`.
+- **References:** [Security & migration](docs/nibe-security-migration.md) · [Compatibility matrix](docs/nibe-compatibility.md) · [Hardware-in-loop checklist](docs/testing/hardware-in-loop.md) · [Contributing](CONTRIBUTING.md) · [Changelog](CHANGELOG.md) · [Security policy](SECURITY.md).
 
 ### Troubleshooting
 

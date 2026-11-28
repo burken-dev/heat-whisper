@@ -1,0 +1,54 @@
+name: Bug Report
+description: Report a bug or unexpected HeatWhisper behavior
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: input
+    id: model
+    attributes:
+      label: Heat pump model
+      placeholder: e.g., NIBE F750, F1255, VVM320
+    validations:
+      required: true
+  - type: input
+    id: pump_firmware
+    attributes:
+      label: Pump controller firmware
+      placeholder: e.g., 9427R2 (from pump menu)
+    validations:
+      required: true
+  - type: dropdown
+    id: board
+    attributes:
+      label: Board
+      options:
+        - Waveshare ESP32-S3 RS485-CAN
+        - ESP32 (esp32dev)
+        - Raspberry Pi Pico W
+    validations:
+      required: true
+  - type: input
+    id: fw_version
+    attributes:
+      label: HeatWhisper version
+      placeholder: e.g., 0.3.0-beta.1 (from sensor.heatwhisper_heatwhisper_version)
+    validations:
+      required: true
+  - type: dropdown
+    id: security_mode
+    attributes:
+      label: HeatWhisper Security Mode
+      options:
+        - unclaimed
+        - claimed
+        - control
+        - hardened (custom YAML)
+    validations:
+      required: true
+  - type: textarea
+    id: diagnostics
+    attributes:
+      label: Steps to reproduce & redacted diagnostics
+      description: Include HeatWhisper Bus Healthy / Bus Age Seconds / Last Write Status and ESPHome logs (redact SSID, IPs, and any Noise keys).
+    validations:
+      required: true
