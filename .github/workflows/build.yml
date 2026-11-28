@@ -11,6 +11,7 @@ jobs:
       - uses: actions/setup-python@v7
         with: { python-version: "3.12" }
       - run: pip install pytest -r requirements.txt
+      - run: python3 scripts/validate_register_maps.py
       - run: python -m pytest tests/ -v
   compile:
     runs-on: ubuntu-latest
@@ -22,6 +23,7 @@ jobs:
       # only so local `!secret` experiments don't fail on missing file.
       - run: cp secrets.yaml.example secrets.yaml || true
       - run: pip install -r requirements.txt
+      - run: python3 scripts/validate_register_maps.py
       - run: |
           MANIFEST_URL=https://burken-dev.github.io/heat-whisper/manifest.json
           case "${GITHUB_REF:-}" in *-beta*) MANIFEST_URL=https://burken-dev.github.io/heat-whisper/beta/manifest.json;; esac
