@@ -3,29 +3,302 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>HeatWhisper — Flash</title>
-<script type="module" src="https://unpkg.com/esp-web-tools@10/dist/web/install-button.js?module"></script>
-<style>body{font-family:system-ui,sans-serif;max-width:640px;margin:2rem auto;padding:0 1rem}code{background:#f0f0f0;padding:0 .3em}li{margin:.4em 0}</style>
+<title>HeatWhisper — Web Flasher</title>
+<script type="module" src="https://unpkg.com/esp-web-tools@10.5.2/dist/web/install-button.js?module"></script>
+<style>
+  :root {
+    --bg: #f6f8fa;
+    --card: #ffffff;
+    --border: #d0d7de;
+    --text: #1f2328;
+    --muted: #59636e;
+    --accent: #0969da;
+    --accent-soft: #ddf4ff;
+    --warn-bg: #fff8c5;
+    --warn-border: #d4a72c;
+    --warn-text: #4d2d00;
+    --code-bg: #eff1f3;
+    --shadow: 0 1px 3px rgba(31, 35, 40, 0.08);
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #0d1117;
+      --card: #161b22;
+      --border: #30363d;
+      --text: #e6edf3;
+      --muted: #8b949e;
+      --accent: #58a6ff;
+      --accent-soft: rgba(56, 139, 253, 0.15);
+      --warn-bg: rgba(187, 128, 9, 0.18);
+      --warn-border: #9e6a03;
+      --warn-text: #f2cc60;
+      --code-bg: #21262d;
+      --shadow: 0 1px 3px rgba(0, 0, 0, 0.35);
+    }
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    padding: 1.5rem 1rem 3rem;
+    font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+    line-height: 1.55;
+    background: var(--bg);
+    color: var(--text);
+  }
+  main { max-width: 820px; margin: 0 auto; display: grid; gap: 1.1rem; }
+  .card {
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    padding: 1.25rem 1.4rem;
+    box-shadow: var(--shadow);
+  }
+  h1 { margin: 0 0 0.35rem; font-size: 1.65rem; line-height: 1.2; }
+  h2 { margin: 0 0 0.85rem; font-size: 1.2rem; }
+  p { margin: 0.45rem 0; }
+  .muted { color: var(--muted); font-size: 0.94rem; }
+  a { color: var(--accent); text-decoration: none; }
+  a:hover { text-decoration: underline; }
+  code {
+    background: var(--code-bg);
+    padding: 0.12em 0.38em;
+    border-radius: 5px;
+    font-size: 0.9em;
+  }
+  .top-meta {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.6rem;
+    margin-bottom: 0.9rem;
+  }
+  .badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.35rem;
+    padding: 0.25rem 0.65rem;
+    border-radius: 999px;
+    font-size: 0.85rem;
+    font-weight: 600;
+    background: var(--accent-soft);
+    color: var(--accent);
+    border: 1px solid var(--border);
+  }
+  .banner {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.6rem;
+    padding: 0.7rem 0.95rem;
+    border-radius: 8px;
+    border: 1px solid var(--border);
+    background: var(--accent-soft);
+    font-size: 0.93rem;
+    margin-bottom: 1rem;
+  }
+  .banner.warn {
+    background: var(--warn-bg);
+    border-color: var(--warn-border);
+    color: var(--warn-text);
+  }
+  .banner[hidden] { display: none; }
+  .hero-grid {
+    display: grid;
+    grid-template-columns: 1.2fr 0.8fr;
+    gap: 1.2rem;
+    align-items: center;
+  }
+  .hero-img, .wiring-img {
+    width: 100%;
+    height: auto;
+    border-radius: 8px;
+    border: 1px solid var(--border);
+    display: block;
+    background: #fff;
+  }
+  .flash-actions { margin: 1rem 0 0.4rem; display: flex; flex-wrap: wrap; align-items: center; gap: 0.8rem; }
+  .steps { margin: 0; padding-left: 1.25rem; display: grid; gap: 0.9rem; }
+  .steps li { padding-left: 0.2rem; }
+  .wiring-grid {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 1rem;
+    align-items: start;
+    margin: 0.75rem 0;
+  }
+  table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 0.9rem;
+  }
+  th, td {
+    text-align: left;
+    padding: 0.45rem 0.55rem;
+    border-bottom: 1px solid var(--border);
+  }
+  th { font-weight: 600; color: var(--muted); }
+  details {
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 0.7rem 0.95rem;
+    margin-top: 0.65rem;
+  }
+  details:first-of-type { margin-top: 0; }
+  summary { cursor: pointer; font-weight: 600; }
+  details > *:not(summary) { margin-top: 0.65rem; }
+  @media (max-width: 680px) {
+    .hero-grid, .wiring-grid { grid-template-columns: 1fr; }
+    .card { padding: 1rem; }
+  }
+</style>
 </head>
 <body>
-<h1>HeatWhisper — Flash</h1>
-<ol>
-<li><b>Wire power only</b> (leave the pump RS485 disconnected for now). Waveshare ESP32-S3 RS485-CAN: USB-C for flashing, 7–36V screw terminals for running, 120Ω jumper ON for a single-drop bus.</li>
-<li><b>Flash:</b> plug in via USB, click Install, pick the port. The manifest picks ESP32 vs ESP32-S3 automatically. Use <code>https://&lt;user&gt;.github.io/heat-whisper/</code> or <code>python3 -m http.server</code> locally (WebSerial needs HTTPS or localhost, Chrome/Edge).</li>
-<li><b>Wi-Fi:</b> after flashing, click <b>Configure Wi-Fi</b> in the Install dialog (Improv over USB). Wi-Fi setup is USB-only; if you skipped it, repeat Improv over USB.</li>
-<li><b>Connect the pump:</b> wire pump A/B to the onboard screw terminals, power up. The bridge autodetects the NIBE model from its announcement and reboots once automatically to expose all 17 model-supported default sensors.</li>
-<li><b>Pump menu 5.2</b> (service menu, hold Back 7s): <code>Modbus ON</code> (required for F-series telemetry &amp; auto-detection). Leave all RMU systems OFF — the bridge emulates MODBUS40 (0x20).</li>
-<li><b>Home Assistant:</b> Settings → Devices &amp; Services → ESPHome — click <b>Add</b> within 15 minutes of boot (power-cycle if the window expired). Home Assistant automatically provisions a unique API encryption key and locks the device to your Home Assistant instance.</li>
-<li><b>Pick registers or enable control (optional):</b> turn ON <b>Unlock Register Picker</b> in Home Assistant (auto-locks after 15 min), open <code>http://&lt;node&gt;/heatwhisper/registers</code>, enable control or check registers (up to 50), save, and press <b>Restart HeatWhisper</b> in Home Assistant.</li>
-</ol>
-<esp-web-install-button manifest="./manifest.json"></esp-web-install-button>
-<h2>Pico W (no WebSerial — RP2040 not supported by ESP Web Tools)</h2>
-<ol>
-<li>Download <code>heatwhisper_pico_w.uf2</code> from the latest GitHub Release.</li>
-<li>Hold BOOTSEL, plug in USB, drop the <code>.uf2</code> onto the mass-storage drive.</li>
-<li>Configure Wi-Fi with Improv over USB, then click <b>Add</b> in Home Assistant within 15 minutes of boot to provision API encryption.</li>
-</ol>
-<p>Advanced: picker-based Modbus-RTU mode changes require a known active model and <b>Unlock Register Picker</b> ON in Home Assistant. For a fresh or unknown NIBE MODBUS40 install, set <code>protocol</code> and <code>model</code> in YAML and flash. Other JSON maps are reference-only in P0. Troubleshooting: no values → check wiring/A-B swap, check Home Assistant logs; writes ignored below addr 20000 is by design.</p>
-<p>Beta testers: flash from <a href="./beta/">/beta/</a> or download <code>.ota.bin</code> from the latest <code>-beta</code> pre-release.</p>
+<main>
+  <section class="card">
+    <div class="top-meta">
+      <div>
+        <h1>HeatWhisper — Web Flasher</h1>
+        <p class="muted">Zero-config ESPHome bridge for <strong>Waveshare ESP32-S3-RS485-CAN</strong> &amp; <strong>NIBE F/VVM</strong> heat pumps.</p>
+      </div>
+      <span class="badge" id="fw-version">Loading version…</span>
+    </div>
+
+    <div class="banner" id="channel-banner">
+      <span id="channel-text"><strong>Stable channel</strong> — recommended release for NIBE F/VVM heat pumps.</span>
+      <a id="channel-switch" href="./beta/">Switch to Beta channel →</a>
+    </div>
+
+    <div class="banner warn" id="serial-warning" hidden>
+      <span><strong>WebSerial not supported in this browser.</strong> Open this page in desktop <strong>Chrome</strong> or <strong>Edge</strong> over HTTPS (or <code>localhost</code>) to flash via USB.</span>
+    </div>
+
+    <div class="hero-grid">
+      <div>
+        <p>Connect your <strong>Waveshare ESP32-S3-RS485-CAN</strong> (or DIY ESP32) via USB-C with pump RS485 disconnected, then click <strong>Install</strong>. The manifest selects ESP32 vs. ESP32-S3 automatically.</p>
+        <div class="flash-actions">
+          <esp-web-install-button manifest="./manifest.json"></esp-web-install-button>
+        </div>
+        <p class="muted">After flashing, click <strong>Configure Wi-Fi</strong> in the dialog (<strong>Improv over USB</strong>).</p>
+      </div>
+      <div>
+        <img class="hero-img" src="./pics/waveshare_esp32_s3.jpg" alt="Waveshare ESP32-S3-RS485-CAN module">
+      </div>
+    </div>
+  </section>
+
+  <section class="card">
+    <h2>5-Step Setup (Waveshare ESP32-S3-RS485-CAN + NIBE F/VVM)</h2>
+    <ol class="steps">
+      <li>
+        <strong>Flash &amp; configure Wi-Fi from your browser:</strong>
+        Leave the pump RS485 bus disconnected while flashing. Plug in USB-C, click <strong>Install</strong> above, pick the serial port, and wait for completion. Then click <strong>Configure Wi-Fi</strong> (<strong>Improv over USB</strong>). Wi-Fi setup is USB-only; if skipped, repeat Improv over USB.
+      </li>
+      <li>
+        <strong>Wire the 4 screw terminals to <code>AA3-X4</code>:</strong>
+        Power off the heat pump, unclip the Waveshare case, set the onboard <strong>RS485 <code>120R</code></strong> jumper to <strong>ON</strong> for a single-drop bus, and <strong>unplug USB-C</strong>. Connect the 4 screw terminals (7–36 V powered directly from the pump's 12 V bus; leave CAN H/L unconnected), then power on the pump:
+        <div class="wiring-grid">
+          <img class="wiring-img" src="./pics/wiring_esp32_s3_f750.png" alt="Wiring Waveshare ESP32-S3-RS485-CAN to NIBE F750 AA3-X4">
+          <table>
+            <thead>
+              <tr><th>NIBE <code>AA3-X4</code></th><th>Signal</th><th>Waveshare</th></tr>
+            </thead>
+            <tbody>
+              <tr><td>Pin 12</td><td>+12V</td><td><code>VCC</code> (DC 7~36V)</td></tr>
+              <tr><td>Pin 9</td><td>GND</td><td><code>GND</code> (DC 7~36V)</td></tr>
+              <tr><td>Pin 11</td><td>RS485 A</td><td><code>A+</code> (RS485)</td></tr>
+              <tr><td>Pin 10</td><td>RS485 B</td><td><code>B-</code> (RS485)</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </li>
+      <li>
+        <strong>Enable MODBUS 40 on the heat pump (menu <code>5.2</code>):</strong>
+        Hold <strong>Back</strong> for 7 seconds to open the service menu, go to <strong>5.2</strong>, and set <code>Modbus ON</code>. Keep all RMU systems <strong>OFF</strong> — HeatWhisper emulates MODBUS40 (<code>0x20</code>). The bridge autodetects the NIBE model from its announcement and reboots once automatically to expose all 17 model-supported default sensors.
+      </li>
+      <li>
+        <strong>Add to Home Assistant:</strong>
+        Go to <strong>Settings → Devices &amp; Services → ESPHome</strong> and click <b>Add</b> within 15 minutes of boot (power-cycle if the window expired). Home Assistant automatically provisions a unique 32-byte Noise API encryption key and locks the device to your Home Assistant instance.
+      </li>
+      <li>
+        <strong>Pick registers or enable control (optional):</strong>
+        Turn ON <strong>Unlock Register Picker</strong> in Home Assistant (auto-locks after 15 minutes), open <code>http://&lt;node&gt;/heatwhisper/registers</code>, enable control or select up to 50 registers, save, and press <strong>Restart HeatWhisper</strong> in Home Assistant.
+      </li>
+    </ol>
+  </section>
+
+  <section class="card">
+    <h2>Alternative Boards &amp; Advanced Setup</h2>
+
+    <details>
+      <summary>Raspberry Pi Pico W (<code>.uf2</code> via USB BOOTSEL — no WebSerial)</summary>
+      <p class="muted">RP2040 is not supported by ESP Web Tools.</p>
+      <ol class="steps">
+        <li>Download <code>heatwhisper_pico_w.uf2</code> from the latest <a href="https://github.com/burken-dev/heat-whisper/releases">GitHub Release</a>.</li>
+        <li>Hold <strong>BOOTSEL</strong>, plug in USB, and copy the <code>.uf2</code> file onto the mass-storage drive.</li>
+        <li>Configure Wi-Fi with <strong>Improv over USB</strong>, wire a 12 V → 5 V/3.3 V buck converter + external RS485 transceiver (GPIO4 TX / GPIO5 RX), then click <b>Add</b> in Home Assistant within 15 minutes of boot.</li>
+      </ol>
+    </details>
+
+    <details>
+      <summary>DIY ESP32 + External RS485 Transceiver</summary>
+      <p>Use <code>heatwhisper_esp32.yaml</code> (GPIO17 TX / GPIO16 RX) with a 12 V → 5 V/3.3 V buck converter and an external RS485-to-TTL transceiver. See <a href="https://github.com/burken-dev/heat-whisper/blob/main/docs/advanced-hardware.md">docs/advanced-hardware.md</a> for pinouts, optional <code>flow_control_pin</code>, MQTT, and <code>security_hardened.yaml</code>.</p>
+    </details>
+
+    <details>
+      <summary>Advanced: Modbus-RTU, Experimental Models &amp; Troubleshooting</summary>
+      <p>Picker-based Modbus-RTU mode changes require a known active model and <strong>Unlock Register Picker</strong> ON in Home Assistant. For a fresh or unknown NIBE MODBUS40 install, set <code>protocol</code> and <code>model</code> in YAML and flash (other brands/models and Modbus-RTU require <code>experimental_models: true</code>).</p>
+      <p><strong>Troubleshooting:</strong> No values → check A/B wiring (try swapping), confirm menu 5.2 Modbus ON, and check Home Assistant logs (<code>Log Level</code> → <code>DEBUG</code>). Writes below address <code>20000</code> are ignored by design.</p>
+    </details>
+  </section>
+</main>
+
+<script>
+(() => {
+  if (!('serial' in navigator)) {
+    document.getElementById('serial-warning').hidden = false;
+  }
+
+  const versionEl = document.getElementById('fw-version');
+  const bannerEl = document.getElementById('channel-banner');
+  const channelTextEl = document.getElementById('channel-text');
+  const switchEl = document.getElementById('channel-switch');
+
+  function applyChannelUI(version) {
+    const pathIsBeta = /(?:^|\/)beta(?:\/|$)/i.test(location.pathname);
+    const verIsBeta = /-beta/i.test(version || '');
+    const isBeta = pathIsBeta || verIsBeta;
+
+    if (isBeta) {
+      bannerEl.classList.add('warn');
+      channelTextEl.innerHTML = '<strong>Beta channel</strong> — pre-release firmware for testing.';
+      switchEl.href = '../';
+      switchEl.textContent = '← Switch to Stable channel';
+    } else {
+      bannerEl.classList.remove('warn');
+      channelTextEl.innerHTML = '<strong>Stable channel</strong> — recommended release for NIBE F/VVM heat pumps.';
+      switchEl.href = './beta/';
+      switchEl.textContent = 'Switch to Beta channel →';
+    }
+  }
+
+  applyChannelUI('');
+
+  fetch('./manifest.json', { cache: 'no-store' })
+    .then((res) => (res.ok ? res.json() : null))
+    .then((data) => {
+      if (data && data.version) {
+        versionEl.textContent = 'Firmware v' + data.version;
+        applyChannelUI(String(data.version));
+      } else {
+        versionEl.textContent = 'Firmware manifest unavailable';
+      }
+    })
+    .catch(() => {
+      versionEl.textContent = 'Firmware manifest unavailable';
+    });
+})();
+</script>
 </body>
 </html>
