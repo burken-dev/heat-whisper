@@ -100,6 +100,29 @@ inline void stub_log(Args &&...args) { ((void) args, ...); }
 #define ESP_LOGV(tag, ...) ::esphome::stub_log(__VA_ARGS__)
 """
 
+UART_STUB = r"""
+#pragma once
+#include <cstddef>
+#include <cstdint>
+#include <vector>
+#include "esphome/core/hal.h"
+namespace esphome {
+inline std::vector<uint8_t> stub_tx_bytes;
+namespace uart {
+class UARTDevice {
+  public:
+    virtual ~UARTDevice() = default;
+    void write_array(const uint8_t *data, size_t len) {
+      stub_tx_bytes.insert(stub_tx_bytes.end(), data, data + len);
+    }
+    void flush() {}
+    int available() { return 0; }
+    bool read_byte(uint8_t *) { return false; }
+};
+}  // namespace uart
+}  // namespace esphome
+"""
+
 COMPONENT_HARNESS = r"""
 #include "heatwhisper.cpp"
 #include <cassert>
@@ -113,17 +136,22 @@ using namespace esphome;
 using namespace esphome::heatwhisper;
 
 struct TestHW : HeatWhisperComponent {
+  using HeatWhisperComponent::grant_;
+  using HeatWhisperComponent::grant_present_;
   using HeatWhisperComponent::on_frame_;
   using HeatWhisperComponent::on_modbus_frame_;
+  using HeatWhisperComponent::pending_;
   using HeatWhisperComponent::pending_cnt_;
   using HeatWhisperComponent::pending_fc_;
   using HeatWhisperComponent::poll_one_;
   using HeatWhisperComponent::sensors_;
+  using HeatWhisperComponent::writes_;
 };
 
 static void reset_all() {
   stub_millis = 0;
   stub_warning_count = 0;
+  stub_tx_bytes.clear();
   App.sensors.clear();
   App.numbers.clear();
   App.switches.clear();
@@ -154,6 +182,20 @@ static void append_crc(std::vector<uint8_t> &frame) {
   uint16_t crc = HeatWhisperComponent::crc16_modbus(frame.data(), frame.size() - 2);
   frame[frame.size() - 2] = crc & 0xFF;
   frame[frame.size() - 1] = crc >> 8;
+}
+
+static void enable_control(TestHW &hw, uint8_t protocol) {
+  hw.set_security_profile(SecurityProfile::ADOPTED);
+  hw.set_protocol_is_modbus(protocol == 1);
+  hw.set_model("F750");
+  hw.setup();
+  ControlGrant grant{};
+  grant.version = kControlGrantVersion;
+  grant.protocol = protocol;
+  std::strncpy(grant.confirmed_model, "F750", sizeof(grant.confirmed_model) - 1);
+  hw.grant_ = grant;
+  hw.grant_present_ = true;
+  assert(hw.security_mode() == SecurityMode::CONTROL);
 }
 
 int main() {
@@ -252,6 +294,50 @@ int main() {
     assert(stub_warning_count == 1);
   }
 
+  // A queued Modbus write must be reauthorized at transmit time. At the
+  // exact stale boundary poll_one_ must send no frame and drop the write.
+  {
+    reset_all();
+    TestHW hw;
+    enable_control(hw, 1);
+    stub_millis = 1000;
+    hw.poll_one_();
+    std::vector<uint8_t> response = {1, 3, 2, 0, 0, 0, 0};
+    append_crc(response);
+    hw.on_modbus_frame_(response.data(), response.size());
+    assert(hw.bus_healthy());
+    hw.queue_write(47011, 5);
+    assert(hw.writes_.size() == 1);
+
+    stub_millis = 31000;
+    assert(!hw.bus_healthy());
+    stub_tx_bytes.clear();
+    hw.poll_one_();
+    assert(stub_tx_bytes.empty());
+    assert(hw.writes_.empty());
+    assert(!hw.pending_);
+  }
+
+  // The NIBE MODBUS40 write slot applies the same transmit-time policy.
+  {
+    reset_all();
+    TestHW hw;
+    enable_control(hw, 0);
+    stub_millis = 1000;
+    hear_model(hw, "F750");
+    hw.queue_write(47011, 5);
+    assert(hw.writes_.size() == 1);
+    hw.grant_.pending_reboot = 1;  // authorization changed after enqueue
+    assert(hw.security_mode() == SecurityMode::ADOPTED);
+
+    std::vector<uint8_t> slot = {0x5C, 0x00, 0x20, 0x6B, 0x00, 0x00};
+    slot.back() = nibe::calc_crc_5c(slot.data());
+    stub_tx_bytes.clear();
+    hw.on_frame_(slot.data(), (uint8_t) slot.size());
+    assert(stub_tx_bytes.empty());
+    assert(hw.writes_.empty());
+  }
+
   printf("bus component harness ok\n");
   return 0;
 }
@@ -288,6 +374,7 @@ def test_component_reports_age_and_invalidates_stale_sensors_once():
     stubs = dict(BASE_STUBS)
     stubs["esphome/components/sensor/sensor.h"] = SENSOR_STUB
     stubs["esphome/core/log.h"] = LOG_STUB
+    stubs["esphome/components/uart/uart.h"] = UART_STUB
     _compile_and_run(COMPONENT_HARNESS, stubs, "bus_component")
 
 

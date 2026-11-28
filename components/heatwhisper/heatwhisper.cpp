@@ -538,8 +538,14 @@ void HeatWhisperComponent::poll_one_() {
     }
   }
   if (!writes_.empty()) {
-    if (pending_fc_ != 6 && pending_fc_ != 16) retry_ = 0;  // fresh budget after read timeout
     auto w = writes_.front();
+    if (!register_write_allowed(w.addr)) {
+      writes_.pop_failed();
+      retry_ = 0;
+      ESP_LOGW("heatwhisper", "Dropping unauthorized write addr %u before Modbus transmission", w.addr);
+      return;
+    }
+    if (pending_fc_ != 6 && pending_fc_ != 16) retry_ = 0;  // fresh budget after read timeout
     const HwMeta *reg = meta_for(w.addr);
     bool wide = (reg != nullptr && (reg->size == HW_U32 || reg->size == HW_S32));
     uint8_t fc = write_fc_for_model_();
@@ -655,7 +661,13 @@ void HeatWhisperComponent::on_frame_(const uint8_t *f, uint8_t n) {
   } else if (f[2] == kModbus40Addr && f[3] == 0x6B && f[4] == 0x00) {
     modbus40_seen_ = true;
     if (!writes_.empty()) {
-      auto w = writes_.front(); writes_.pop_sent();
+      auto w = writes_.front();
+      if (!register_write_allowed(w.addr)) {
+        writes_.pop_failed();
+        ESP_LOGW("heatwhisper", "Dropping unauthorized write addr %u before NIBE transmission", w.addr);
+        return;
+      }
+      writes_.pop_sent();
       uint8_t o[10];
       nibe::encode_write(w.addr, w.raw, o);
       tx_(o, 10);
