@@ -91,10 +91,15 @@ struct TestPicker {
   HeatWhisperPickerHandler handler;
   explicit TestPicker(HeatWhisperComponent *p) : handler(&base, p) {}
   int post(const char *path, const std::map<std::string, std::string> &args) {
+    return post_headers(path, args, {{"X-HeatWhisper-Request", "1"}});
+  }
+  int post_headers(const char *path, const std::map<std::string, std::string> &args,
+                   const std::map<std::string, std::string> &headers) {
     AsyncWebServerRequest req;
     req.method_ = HTTP_POST;
     req.url_ = path;
     req.args_ = args;
+    req.headers_ = headers;
     handler.handleRequest(&req);
     last_code_ = req.last_code_;
     last_body_ = req.last_body_;
@@ -914,6 +919,82 @@ int main() {
     assert(picker.post("/heatwhisper/registers/save", {{"addrs", "40004:bad"}}) == 400);
   }
 
+  // 12. Port-80 CSRF protection on all mutating picker POST routes.
+  {
+    reset_all();
+    store_grant(valid_grant());
+    TestHW hw;
+    hw.set_api_provisioned_for_test(true);
+    hw.set_picker_unlocked(true);
+    hw.set_model("F750");
+    hw.setup();
+    hear_data(hw);
+    TestPicker picker(&hw);
+
+    // Missing custom header -> 403 on all 5 routes
+    assert(picker.post_headers("/heatwhisper/registers/save", {{"addrs", "40004"}}, {}) == 403);
+    assert(picker.post_headers("/heatwhisper/registers/mode", {{"mode", "nibe"}}, {}) == 403);
+    assert(picker.post_headers("/heatwhisper/control/enable",
+                               {{"model", "F750"}, {"protocol", "0"}, {"firmware", HW_FW_VERSION}}, {}) == 403);
+    assert(picker.post_headers("/heatwhisper/control/disable", {}, {}) == 403);
+    assert(picker.post_headers("/heatwhisper/reset_alarm", {}, {}) == 403);
+    assert(hw.writes_.empty());
+
+    // Wrong custom header value -> 403
+    assert(picker.post_headers("/heatwhisper/registers/save", {{"addrs", "40004"}},
+                               {{"X-HeatWhisper-Request", "0"}}) == 403);
+
+    // Cross-origin Origin -> 403
+    assert(picker.post_headers("/heatwhisper/registers/save", {{"addrs", "40004"}},
+                               {{"X-HeatWhisper-Request", "1"},
+                                {"Origin", "http://evil.example"},
+                                {"Host", "heat-whisper.local"}}) == 403);
+
+    // Origin: null -> 403
+    assert(picker.post_headers("/heatwhisper/control/disable", {},
+                               {{"X-HeatWhisper-Request", "1"},
+                                {"Origin", "null"},
+                                {"Host", "heat-whisper.local"}}) == 403);
+
+    // Origin without Host -> 403
+    assert(picker.post_headers("/heatwhisper/reset_alarm", {},
+                               {{"X-HeatWhisper-Request", "1"},
+                                {"Origin", "http://heat-whisper.local"}}) == 403);
+
+    // Sec-Fetch-Site cross-site / same-site -> 403
+    assert(picker.post_headers("/heatwhisper/registers/save", {{"addrs", "40004"}},
+                               {{"X-HeatWhisper-Request", "1"},
+                                {"Sec-Fetch-Site", "cross-site"}}) == 403);
+    assert(picker.post_headers("/heatwhisper/registers/save", {{"addrs", "40004"}},
+                               {{"X-HeatWhisper-Request", "1"},
+                                {"Sec-Fetch-Site", "same-site"}}) == 403);
+
+    // Valid same-origin + case-insensitive / :80 normalization -> 200
+    assert(picker.post_headers("/heatwhisper/reset_alarm", {},
+                               {{"X-HeatWhisper-Request", "1"},
+                                {"Origin", "http://heat-whisper.local"},
+                                {"Host", "heat-whisper.local"},
+                                {"Sec-Fetch-Site", "same-origin"}}) == 200);
+    assert(picker.post_headers("/heatwhisper/registers/save", {{"addrs", "40004"}},
+                               {{"X-HeatWhisper-Request", "1"},
+                                {"Origin", "http://HEAT-WHISPER.LOCAL:80"},
+                                {"Host", "heat-whisper.local"},
+                                {"Sec-Fetch-Site", "same-origin"}}) == 200);
+    assert(picker.post_headers("/heatwhisper/control/enable",
+                               {{"model", "F750"}, {"protocol", "0"}, {"firmware", HW_FW_VERSION}},
+                               {{"X-HeatWhisper-Request", "1"},
+                                {"Origin", "http://heat-whisper.local"},
+                                {"Host", "heat-whisper.local"}}) == 200);
+    assert(picker.post_headers("/heatwhisper/control/disable", {},
+                               {{"X-HeatWhisper-Request", "1"},
+                                {"Origin", "http://heat-whisper.local"},
+                                {"Host", "heat-whisper.local"}}) == 200);
+    assert(picker.post_headers("/heatwhisper/registers/mode", {{"mode", "nibe"}},
+                               {{"X-HeatWhisper-Request", "1"},
+                                {"Origin", "http://heat-whisper.local"},
+                                {"Host", "heat-whisper.local"}}) == 200);
+  }
+
   printf("control grant harness ok\n");
   return 0;
 }
@@ -1010,6 +1091,7 @@ struct TestPicker {
     req.method_ = HTTP_POST;
     req.url_ = path;
     req.args_ = args;
+    req.headers_["X-HeatWhisper-Request"] = "1";
     handler.handleRequest(&req);
     return req.last_code_;
   }

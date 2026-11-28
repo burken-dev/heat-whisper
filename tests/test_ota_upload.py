@@ -107,16 +107,19 @@ static AsyncWebServerRequest post_form(HeatWhisperPickerHandler &h, const std::s
   r.method_ = HTTP_POST;
   r.url_ = url;
   r.args_ = args;
+  r.headers_["X-HeatWhisper-Request"] = "1";
   assert(h.canHandle(&r));
   h.handleRequest(&r);
   return r;
 }
 
 static AsyncWebServerRequest post_ota(HeatWhisperPickerHandler &h, const std::vector<uint8_t> &payload,
-                                      size_t chunk_size = 64) {
+                                      size_t chunk_size = 64,
+                                      const std::map<std::string, std::string> &headers = {{"X-HeatWhisper-Request", "1"}}) {
   AsyncWebServerRequest r;
   r.method_ = HTTP_POST;
   r.url_ = "/heatwhisper/ota/upload";
+  r.headers_ = headers;
   assert(h.canHandle(&r));
   for (size_t off = 0; off < payload.size(); off += chunk_size) {
     size_t n = std::min(chunk_size, payload.size() - off);
@@ -215,6 +218,7 @@ int main() {
     AsyncWebServerRequest r;
     r.method_ = HTTP_POST;
     r.url_ = "/heatwhisper/ota/upload";
+    r.headers_["X-HeatWhisper-Request"] = "1";
     handler.handleRequest(&r);
     assert(r.last_code_ == 400);
     assert(ota::g_fake_ota.begin_calls == 0);
@@ -288,7 +292,9 @@ int main() {
     set_ota_switch(hw, true);
     AsyncWebServerRequest req1, req2;
     req1.method_ = HTTP_POST; req1.url_ = "/heatwhisper/ota/upload";
+    req1.headers_["X-HeatWhisper-Request"] = "1";
     req2.method_ = HTTP_POST; req2.url_ = "/heatwhisper/ota/upload";
+    req2.headers_["X-HeatWhisper-Request"] = "1";
     std::vector<uint8_t> part1(64, 0xE9), part2(64, 0x11), other(32, 0xFF);
     handler.handleBody(&req1, part1.data(), part1.size(), 0, 128);
     handler.handleBody(&req2, other.data(), other.size(), 0, 32);
@@ -311,6 +317,7 @@ int main() {
     set_ota_switch(hw, true);
     AsyncWebServerRequest stalled;
     stalled.method_ = HTTP_POST; stalled.url_ = "/heatwhisper/ota/upload";
+    stalled.headers_["X-HeatWhisper-Request"] = "1";
     std::vector<uint8_t> part(32, 0xAA);
     handler.handleBody(&stalled, part.data(), part.size(), 0, 64);
     assert(ota::g_fake_ota.begin_calls == 1);
@@ -336,6 +343,7 @@ int main() {
     set_ota_switch(hw, true);
     AsyncWebServerRequest r;
     r.method_ = HTTP_POST; r.url_ = "/heatwhisper/ota/upload";
+    r.headers_["X-HeatWhisper-Request"] = "1";
     std::vector<uint8_t> part(32, 0xAA);
     handler.handleBody(&r, part.data(), part.size(), 0, 64);
     set_ota_switch(hw, false);
@@ -344,6 +352,50 @@ int main() {
     assert(r.last_code_ == 403);
     assert(ota::g_fake_ota.abort_calls == 1);
     assert(ota::g_fake_ota.end_calls == 0);
+  }
+
+  // 9. CSRF rejection on /heatwhisper/ota/upload (missing header, cross-origin, in-flight isolation).
+  {
+    ota::g_fake_ota.reset();
+    set_ota_switch(hw, true);
+    assert(hw.ota_upload_unlocked());
+
+    auto no_hdr = post_ota(handler, {0xE9, 0x01, 0x02, 0x03}, 64, {});
+    assert(no_hdr.last_code_ == 403);
+    assert(ota::g_fake_ota.begin_calls == 0);
+    assert(hw.ota_upload_unlocked());
+
+    auto cross_origin = post_ota(
+        handler, {0xE9, 0x01, 0x02, 0x03}, 64,
+        {{"X-HeatWhisper-Request", "1"}, {"Origin", "http://evil.example"}, {"Host", "heat-whisper.local"}});
+    assert(cross_origin.last_code_ == 403);
+    assert(ota::g_fake_ota.begin_calls == 0);
+
+    auto cross_site = post_ota(
+        handler, {0xE9, 0x01, 0x02, 0x03}, 64,
+        {{"X-HeatWhisper-Request", "1"}, {"Sec-Fetch-Site", "cross-site"}});
+    assert(cross_site.last_code_ == 403);
+    assert(ota::g_fake_ota.begin_calls == 0);
+
+    // Cross-origin / headerless POST while valid upload is in flight returns 403 without disturbing req1.
+    AsyncWebServerRequest req1, csrf_req;
+    req1.method_ = HTTP_POST; req1.url_ = "/heatwhisper/ota/upload";
+    req1.headers_["X-HeatWhisper-Request"] = "1";
+    csrf_req.method_ = HTTP_POST; csrf_req.url_ = "/heatwhisper/ota/upload";
+    std::vector<uint8_t> part1(64, 0xE9), part2(64, 0x22), bad_chunk(32, 0xFF);
+    handler.handleBody(&req1, part1.data(), part1.size(), 0, 128);
+    handler.handleBody(&csrf_req, bad_chunk.data(), bad_chunk.size(), 0, 32);
+    handler.handleRequest(&csrf_req);
+    assert(csrf_req.last_code_ == 403);
+    assert(ota::g_fake_ota.abort_calls == 0);
+
+    handler.handleBody(&req1, part2.data(), part2.size(), 64, 128);
+    handler.handleRequest(&req1);
+    assert(req1.last_code_ == 200);
+    assert(ota::g_fake_ota.end_calls == 1);
+    hw.loop();
+    stub_millis += 600;
+    hw.loop();
   }
 
   return 0;

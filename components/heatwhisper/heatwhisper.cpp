@@ -1041,59 +1041,112 @@ void HeatWhisperNumber::control(float value) {
 // ponytail: dependency-free page; fetch JSON, render checkboxes, POST addrs CSV back.
 static const char HW_PICKER_HTML[] = R"HTML(<!doctype html><html><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1"><title>HeatWhisper registers</title>
-<style>body{font-family:sans-serif;max-width:64em;margin:1em auto;padding:0 .6em}li{list-style:none;padding:.18em 0}.k{color:#666;font-size:.82em}.b{display:inline-block;padding:.05em .35em;border-radius:3px;font-size:.75em;font-weight:600;margin-left:.3em;vertical-align:middle}.b0{background:#eef4ee;color:#2b6a2b}.b1{background:#e6f0ff;color:#1456a0}.b2{background:#fff3cd;color:#856404}.b3{background:#fde2e2;color:#a01414}.bu{border:1px solid #a01414;color:#a01414;background:#fff}.ro{margin-left:.6em;font-size:.85em;color:#444;white-space:nowrap}.rw-warn{color:#a01414;font-size:.8em;margin-left:.4em}#secbanner{background:#eef4ff;border-left:4px solid #1456a0;padding:.55em .75em;margin:.6em 0;font-size:.9em}#secbanner.locked{background:#fff8e1;border-left-color:#d39e00}#ctlbox,#otabox{border:1px solid #ddd;border-radius:4px;padding:.55em .75em;margin:.6em 0}#warn{display:none;background:#fff3cd;border-left:4px solid #d39e00;padding:.55em .75em;margin:.6em 0;font-size:.9em}#warn.hi{background:#fdeaea;border-left-color:#c62828}</style>
-</head><body><h1>HeatWhisper register picker</h1><p id="note"></p>
+<style>
+:root{--bg:#f6f7f9;--card:#fff;--fg:#1c2430;--mut:#5b6676;--bdr:#d8dee6;--acc:#1456a0;--ok-bg:#eef6ee;--ok-fg:#1f5e24;--warn-bg:#fff8e1;--warn-bdr:#d39e00;--hi-bg:#fdeaea;--hi-bdr:#c62828;--b0-bg:#eef4ee;--b0-fg:#2b6a2b;--b1-bg:#e6f0ff;--b1-fg:#1456a0;--b2-bg:#fff3cd;--b2-fg:#856404;--b3-bg:#fde2e2;--b3-fg:#a01414;--in-bg:#fff;--bar-bg:rgba(255,255,255,.96)}
+@media(prefers-color-scheme:dark){:root{--bg:#12161c;--card:#1a2029;--fg:#e6ebf2;--mut:#9aa5b5;--bdr:#2c3543;--acc:#5fa4ff;--ok-bg:#182b1b;--ok-fg:#8ad492;--warn-bg:#2c2510;--warn-bdr:#c99700;--hi-bg:#33181a;--hi-bdr:#e05252;--b0-bg:#1a2d1c;--b0-fg:#8ad492;--b1-bg:#172842;--b1-fg:#86b7ff;--b2-bg:#332a10;--b2-fg:#f0c659;--b3-bg:#381b1e;--b3-fg:#ff8a8a;--in-bg:#12161c;--bar-bg:rgba(26,32,41,.96)}}
+*{box-sizing:border-box}
+body{font-family:system-ui,-apple-system,sans-serif;background:var(--bg);color:var(--fg);max-width:66em;margin:0 auto;padding:1em .75em 5.5em}
+h1{font-size:1.35em;margin:0}
+.top{display:flex;flex-wrap:wrap;gap:.6em;justify-content:space-between;align-items:center;margin-bottom:.6em}
+.k{color:var(--mut);font-size:.84em}
+.card{background:var(--card);border:1px solid var(--bdr);border-radius:8px;padding:.75em .9em;margin:.65em 0}
+.steps{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:.45em;margin:.65em 0}
+.step{background:var(--card);border:1px solid var(--bdr);border-radius:6px;padding:.45em .6em;font-size:.84em;color:var(--mut)}
+.step.act{border-color:var(--acc);color:var(--fg);font-weight:600}
+.step.done{background:var(--ok-bg);border-color:var(--ok-fg);color:var(--ok-fg)}
+#secbanner{background:var(--b1-bg);border-left:4px solid var(--acc);border-radius:4px;padding:.55em .75em;margin:.6em 0;font-size:.9em}
+#secbanner.locked{background:var(--warn-bg);border-left-color:var(--warn-bdr)}
+#mbanner{display:none;background:var(--warn-bg);border-left:4px solid var(--warn-bdr);border-radius:4px;padding:.55em .75em;margin:.6em 0;font-size:.9em}
+#warn{display:none;background:var(--warn-bg);border-left:4px solid var(--warn-bdr);border-radius:4px;padding:.55em .75em;margin:.6em 0;font-size:.88em}
+#warn.hi{background:var(--hi-bg);border-left-color:var(--hi-bdr)}
+.row{display:flex;flex-wrap:wrap;gap:.5em;align-items:center}
+.presets{display:flex;flex-wrap:wrap;gap:.45em;margin-bottom:.55em}
+input,select,button{font:inherit;padding:.36em .6em;border:1px solid var(--bdr);border-radius:5px;background:var(--in-bg);color:var(--fg)}
+button{cursor:pointer;font-weight:500}
+button.pri{background:var(--acc);border-color:var(--acc);color:#fff}
+button:disabled,input:disabled,select:disabled{opacity:.52;cursor:not-allowed}
+ul#list{margin:.5em 0 0;padding:0}
+#list li{list-style:none;padding:.38em .2em;border-bottom:1px solid var(--bdr);display:flex;flex-wrap:wrap;align-items:center;gap:.35em}
+#list li:last-child{border-bottom:none}
+.b{display:inline-block;padding:.08em .4em;border-radius:4px;font-size:.74em;font-weight:600;vertical-align:middle}
+.b0{background:var(--b0-bg);color:var(--b0-fg)}.b1{background:var(--b1-bg);color:var(--b1-fg)}.b2{background:var(--b2-bg);color:var(--b2-fg)}.b3{background:var(--b3-bg);color:var(--b3-fg)}.bu{border:1px solid var(--b3-fg);color:var(--b3-fg);background:transparent}
+.rng{color:var(--mut);font-size:.82em;margin-left:.2em}
+.ro{margin-left:auto;font-size:.85em;color:var(--mut);white-space:nowrap}
+.rw-warn{color:var(--b3-fg);font-size:.8em;width:100%}
+#otabox{border-top:1px solid var(--bdr);margin-top:.7em;padding-top:.65em}
+details summary{cursor:pointer;font-weight:600;padding:.2em 0}
+#savebar{position:sticky;bottom:0;z-index:10;background:var(--bar-bg);backdrop-filter:blur(4px);border:1px solid var(--bdr);border-radius:8px;padding:.6em .85em;margin-top:.8em;display:flex;flex-wrap:wrap;gap:.6em;align-items:center;box-shadow:0 -2px 10px rgba(0,0,0,.08)}
+#bcount.over{color:var(--b3-fg);font-weight:700}
+#dirty{display:none;background:var(--warn-bg);color:var(--b2-fg);border:1px solid var(--warn-bdr);border-radius:4px;padding:.1em .45em;font-size:.78em;font-weight:600}
+@media(max-width:640px){.steps{grid-template-columns:1fr}.ro{margin-left:0}#q{width:100%}}
+</style></head><body>
+<div class="top"><div><h1>HeatWhisper register picker</h1><div id="note" class="k">Loading&hellip;</div></div>
+<div class="row"><button id="refbtn" type="button">Refresh status</button><span id="refmsg" class="k"></span></div></div>
+<div class="steps" id="steps"><div class="step" id="st1">1. Unlock in HA</div><div class="step" id="st2">2. Configure / Enable Control</div><div class="step" id="st3">3. Restart HeatWhisper in HA</div></div>
 <div id="secbanner"></div>
-<div id="ctlbox"><strong>Heat Pump Control</strong> <span id="ctlstate" class="k"></span>
+<div id="mbanner"></div>
+<div id="ctlbox" class="card"><strong>Heat Pump Control</strong> <span id="ctlstate" class="k"></span>
 <p id="ctlenwrap"><label><input type="checkbox" id="ctlchk"> I confirm the active model/protocol above and want to enable writable pump controls</label>
-<button id="ctlgo">Enable Heat Pump Control</button></p>
-<p id="ctldiswrap" style="display:none"><button id="ctloff">Disable Pump Control</button></p>
-<span id="ctlmsg"></span></div>
-<div id="otabox" style="display:none"><strong>Custom Firmware Upload (.ota.bin)</strong> <span id="otastate" class="k"></span>
-<p><input type="file" id="otafile" accept=".bin"> <button id="otago">Upload firmware</button> <span id="otamsg"></span></p></div>
-<p>Pump model: <select id="nm"></select> <button id="nmgo">Set model</button> <button id="nmauto">Autodetect</button> <span id="nmmsg"></span></p>
-<div id="mbanner" style="background:#fff8e1;padding:.5em"></div>
-<details id="mdet"><summary>Modbus-RTU setup (advanced)</summary>
-<p><select id="mm"></select> <button id="mgo">Detect &amp; save</button>
-<button id="mnibe">Back to NIBE</button> <span id="mmsg"></span></p></details>
-<p><span class="k">Pump menu 5.2: Modbus ON, all RMU systems OFF — the bridge emulates MODBUS40 (0x20).</span> <span id="rmumsg"></span></p>
-<p><button id="rst">Reset pump alarm (45171, native NIBE only)</button> <span id="rstmsg"></span></p>
-<p><input id="q" placeholder="Filter&hellip;" size="30">
+<button id="ctlgo" type="button">Enable Heat Pump Control</button></p>
+<p id="ctldiswrap" style="display:none"><button id="ctloff" type="button">Disable Pump Control</button></p>
+<div id="ctlmsg" class="k"></div></div>
+<div class="card">
+<div class="presets"><button id="predef" type="button">Defaults (17 sensors)</button><button id="preopt" type="button">Smart Optimizer Essentials</button></div>
+<div class="row"><input id="q" placeholder="Filter by address or name&hellip;" size="28">
 <select id="tf"><option value="-1">All tiers</option><option value="0">Read-only sensors</option><option value="1">Standard controls</option><option value="2">Advanced / installer</option><option value="3">High risk</option></select>
 <label><input type="checkbox" id="eo"> enabled only</label>
 <label><input type="checkbox" id="adv"> show advanced / installer &amp; high-risk</label>
-<span id="count"></span></p><ul id="list"></ul>
+<span id="count" class="k"></span></div>
+<ul id="list"></ul>
 <div id="warn"></div>
-<p><button id="save">Save selection</button> <span id="msg"></span></p>
+</div>
+<details id="maint" class="card"><summary>Device &amp; Maintenance</summary>
+<p class="row">Pump model: <select id="nm"></select> <button id="nmgo" type="button">Set model</button> <button id="nmauto" type="button">Autodetect</button> <span id="nmmsg" class="k"></span></p>
+<p class="k">Pump menu 5.2: Modbus ON, all RMU systems OFF &mdash; the bridge emulates MODBUS40 (0x20). <span id="rmumsg"></span></p>
+<p><button id="rst" type="button">Reset pump alarm (45171, native NIBE only)</button> <span id="rstmsg" class="k"></span></p>
+<details id="mdet"><summary>Modbus-RTU setup (advanced)</summary>
+<p class="row"><select id="mm"></select> <button id="mgo" type="button">Detect &amp; save</button>
+<button id="mnibe" type="button">Back to NIBE</button> <span id="mmsg" class="k"></span></p></details>
+<div id="otabox" style="display:none"><strong>Custom Firmware Upload (.ota.bin)</strong> <span id="otastate" class="k"></span>
+<p class="row"><input type="file" id="otafile" accept=".bin"> <button id="otago" type="button">Upload firmware</button> <span id="otamsg" class="k"></span></p></div>
+</details>
+<div id="savebar"><strong id="bcount">0 / 50 selected</strong><span id="dirty">Unsaved changes</span><button id="save" class="pri" type="button">Save selection</button><span id="msg" class="k"></span></div>
 <script>
-const Q=document.getElementById('q'),E=document.getElementById('eo'),L=document.getElementById('list'),
-C=document.getElementById('count'),N=document.getElementById('note'),M=document.getElementById('msg'),
-S=document.getElementById('save'),TF=document.getElementById('tf'),ADV=document.getElementById('adv'),
-W=document.getElementById('warn'),SB=document.getElementById('secbanner'),
-CS=document.getElementById('ctlstate'),CEW=document.getElementById('ctlenwrap'),
-CDW=document.getElementById('ctldiswrap'),CC=document.getElementById('ctlchk'),
-CG=document.getElementById('ctlgo'),CO=document.getElementById('ctloff'),CM=document.getElementById('ctlmsg'),
-OB=document.getElementById('otabox'),OS=document.getElementById('otastate'),
-OF=document.getElementById('otafile'),OG=document.getElementById('otago'),OM=document.getElementById('otamsg');
-let regs=[],curMeta=null;
-const MM=document.getElementById('mm'),MG=document.getElementById('mgo'),
-MN=document.getElementById('mnibe'),GM=document.getElementById('mmsg'),
-DET=document.getElementById('mdet'),BAN=document.getElementById('mbanner');
-const RN=document.getElementById('rmumsg');
-const NM=document.getElementById('nm'),NMG=document.getElementById('nmgo'),
-NMA=document.getElementById('nmauto'),NMM=document.getElementById('nmmsg'),
-RST=document.getElementById('rst'),RSTM=document.getElementById('rstmsg');
+const $=id=>document.getElementById(id);
+const Q=$('q'),E=$('eo'),L=$('list'),C=$('count'),N=$('note'),M=$('msg'),S=$('save'),
+TF=$('tf'),ADV=$('adv'),W=$('warn'),SB=$('secbanner'),CS=$('ctlstate'),CEW=$('ctlenwrap'),
+CDW=$('ctldiswrap'),CC=$('ctlchk'),CG=$('ctlgo'),CO=$('ctloff'),CM=$('ctlmsg'),
+OB=$('otabox'),OS=$('otastate'),OF=$('otafile'),OG=$('otago'),OM=$('otamsg'),
+MM=$('mm'),MG=$('mgo'),MN=$('mnibe'),GM=$('mmsg'),DET=$('mdet'),BAN=$('mbanner'),
+RN=$('rmumsg'),NM=$('nm'),NMG=$('nmgo'),NMA=$('nmauto'),NMM=$('nmmsg'),
+RST=$('rst'),RSTM=$('rstmsg'),MAINT=$('maint'),BC=$('bcount'),DIRTY=$('dirty'),
+RB=$('refbtn'),RM=$('refmsg'),PD=$('predef'),PO=$('preopt'),
+ST1=$('st1'),ST2=$('st2'),ST3=$('st3');
 const TL=['Read-only','Control','Installer','High Risk'];
+const DEFS=[40004,40008,40012,40013,40014,40033,43005,43009,43084,43086,45001,47011,47041,47370,47371,47387,48132];
+const OPT=new Set([47011,47041,47370,47371,47387,48132]);
+const HDRS={'Content-Type':'application/x-www-form-urlencoded','X-HeatWhisper-Request':'1'};
+let regs=[],regMap=new Map(),curMeta=null,savedSnap='',needsRestart=false,qTimer=null;
 function esc(s){return String(s).replace(/[&<>]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;'}[c]));}
-function sync(){
-  for(const c of L.querySelectorAll('input.enc')){
-    const r=regs.find(x=>String(x.a)===c.dataset.a);
-    if(r){const was=r.en;r.en=c.checked;if(!was&&r.en&&r.tier>0)r.ro=!!r.uncl;}
-  }
-  for(const c of L.querySelectorAll('input.roc')){
-    const r=regs.find(x=>String(x.a)===c.dataset.a);
-    if(r&&r.tier>0)r.ro=c.checked;
-  }
+function fmtN(v,f){return f>1?Number((v/f).toFixed(2)):v;}
+function snapSel(){return regs.filter(r=>r.en).map(r=>r.a+(r.tier>0&&r.ro?':r':'')).join(',');}
+function isDirty(){return snapSel()!==savedSnap;}
+function updateSteps(){
+  const j=curMeta||{};
+  const unlocked=!!j.picker_unlocked;
+  const restart=needsRestart||!!j.control_pending_reboot||!!j.reboot_required;
+  ST1.className='step '+(unlocked?'done':'act');
+  ST2.className='step '+(unlocked?(restart?'done':'act'):'');
+  ST3.className='step '+(restart?'act':'');
+}
+function updateBar(){
+  let enN=0;
+  for(const r of regs)if(r.en)enN++;
+  BC.textContent=enN+' / 50 selected';
+  BC.className=enN>50?'over':'';
+  DIRTY.style.display=isDirty()?'inline-block':'none';
+  if(S)S.disabled=!(curMeta&&curMeta.picker_unlocked)||enN>50;
+  return enN;
 }
 function updateWarn(){
   const w=regs.filter(r=>r.en&&r.tier>0&&!r.ro);
@@ -1107,16 +1160,23 @@ function updateWarn(){
   if(ad.length)p.push(ad.length+' Installer');
   W.textContent='Writable risk notice: '+p.join(', ')+' enabled as writable. Misuse can damage the heat pump or heating system. Check "Read-only (sensor)" on any row to monitor safely without write access.';
 }
+function roHtml(r){
+  if(!(r.en&&r.tier>0))return '';
+  return '<label class="ro"><input type="checkbox" class="roc" data-a="'+r.a+'"'+(r.ro?' checked':'')+'> Read-only (sensor)</label>'+(r.uncl&&!r.ro?'<span class="rw-warn">(writable: no catalog range, uses integer bounds)</span>':'');
+}
+function rowHtml(r){
+  const eff=(r.tier===0||r.ro)?'sensor':r.kind;
+  const f=r.f||1;
+  const rng=(r.min!==undefined&&r.max!==undefined)?'<span class="rng">['+fmtN(r.min,f)+'..'+fmtN(r.max,f)+']</span>':'';
+  const bu=r.uncl?' <span class="b bu">No range</span>':'';
+  return '<li data-a="'+r.a+'"><label><input type="checkbox" class="enc" data-a="'+r.a+'"'+(r.en?' checked':'')+'> <strong>'+r.a+'</strong> '+esc(r.t)+' <span class="k">'+esc(r.u)+rng+' <span class="effk">'+eff+'</span></span><span class="b b'+r.tier+'">'+TL[r.tier]+'</span>'+bu+'</label><span class="rowrap">'+roHtml(r)+'</span></li>';
+}
 function render(){
-  sync();
-  const act=document.activeElement;
-  const ak=(act&&act.closest&&act.closest('#list')&&act.dataset&&act.dataset.a)?[act.className,act.dataset.a]:null;
   const qt=Q.value.trim(),q=qt.toLowerCase(),eo=E.checked,adv=ADV.checked,tf=Number(TF.value);
   const exact=/^\d{4,5}$/.test(qt);
-  let n=0,enN=0,hid=0;
+  let n=0,hid=0;
   const rows=[];
   for(const r of regs){
-    if(r.en)enN++;
     const isAdv=r.tier>=2;
     const exactAddr=exact&&String(r.a)===qt;
     if(isAdv&&!adv&&!r.en&&!exactAddr)hid++;
@@ -1125,34 +1185,100 @@ function render(){
     if(tf>=0&&r.tier!==tf)continue;
     if(q&&!r.t.toLowerCase().includes(q)&&!String(r.a).includes(q))continue;
     n++;
-    const effKind=(r.tier===0||r.ro)?'sensor':r.kind;
-    const bu=r.uncl?' <span class="b bu">No range</span>':'';
-    const roCtl=(r.en&&r.tier>0)?' <label class="ro"><input type="checkbox" class="roc" data-a="'+r.a+'"'+(r.ro?' checked':'')+'> Read-only (sensor)</label>'+(r.uncl&&!r.ro?'<span class="rw-warn">(writable: no catalog range, uses integer bounds)</span>':''):'';
-    rows.push('<li><label><input type="checkbox" class="enc" data-a="'+r.a+'"'+(r.en?' checked':'')+'> '+r.a+' '+esc(r.t)+' <span class="k">'+esc(r.u)+' '+effKind+'</span><span class="b b'+r.tier+'">'+TL[r.tier]+'</span>'+bu+'</label>'+roCtl+'</li>');
+    rows.push(rowHtml(r));
   }
   L.innerHTML=rows.join('');
-  if(ak){const el=L.querySelector('input.'+ak[0]+'[data-a="'+ak[1]+'"]');if(el)el.focus();}
-  C.textContent=enN+'/50 selected \u00b7 '+n+'/'+regs.length+' shown'+(!adv&&hid?' ('+hid+' installer/high-risk hidden)':'');
+  updateBar();
+  C.textContent=n+'/'+regs.length+' shown'+(!adv&&hid?' ('+hid+' installer/high-risk hidden)':'');
   updateWarn();
 }
 function fmtList(arr){const m=arr.slice(0,12).map(r=>'  - '+r.a+' '+r.t);if(arr.length>12)m.push('  ...and '+(arr.length-12)+' more');return m.join('\n');}
-fetch('?format=json').then(r=>r.json()).then(j=>{
-curMeta=j;
-regs=(j.addrs||[]).map(r=>Object.assign({},r,{en:!!r.en,ro:!!r.ro,uncl:!!r.uncl}));
-N.textContent=(j.model==null?'Waiting for pump announcement — showing defaults.':'Model: '+j.model+' ('+(j.proto||'nibe')+')')+(j.reboot_required?' — model changed; reboot required. Showing the frozen active model.':'');
-const sm=(j.security_mode||'unclaimed').toUpperCase(),unlocked=!!j.picker_unlocked;
-SB.className=unlocked?'':'locked';
-if(sm==='UNCLAIMED'){SB.textContent='UNCLAIMED — add HeatWhisper in Home Assistant to provision API encryption, then turn ON "Unlock Register Picker" to make changes.';}
-else if(!unlocked){SB.textContent=sm+' (locked) — turn ON "Unlock Register Picker" in Home Assistant to edit registers, change mode, or enable control (auto-locks after 15 min).';}
-else{SB.textContent=sm+' (unlocked for configuration) · Bus: '+(j.bus_healthy?'healthy':'stale')+' · Last write: '+(j.write_status||'none');}
-for(const b of [S,NMG,NMA,MG,MN,RST,CG,CO]){if(b)b.disabled=!unlocked;}
-if(j.ota_upload_supported){
-  OB.style.display='block';
-  const otaOpen=!!j.ota_upload_unlocked;
-  if(OG)OG.disabled=!otaOpen;
-  if(OF)OF.disabled=!otaOpen;
-  OS.textContent=otaOpen?'(UNLOCKED for 5 min — one-shot auto-locks after upload)':'(locked — turn ON "Unlock Firmware Upload" in Home Assistant for 5 min)';
+function applyStatus(j,preserveEdits){
+  curMeta=j;
+  const keep=preserveEdits&&regs.length&&isDirty();
+  if(!keep){
+    regs=(j.addrs||[]).map(r=>Object.assign({},r,{en:!!r.en,ro:!!r.ro,uncl:!!r.uncl}));
+    regMap=new Map();
+    for(const r of regs)regMap.set(r.a,r);
+    savedSnap=snapSel();
+  }
+  N.textContent=(j.model==null?'Waiting for pump announcement — showing defaults.':'Model: '+j.model+' ('+(j.proto||'nibe')+')')+(j.reboot_required?' — model changed; reboot required. Showing the frozen active model.':'');
+  const sm=(j.security_mode||'unclaimed').toUpperCase(),unlocked=!!j.picker_unlocked;
+  SB.className=unlocked?'':'locked';
+  if(sm==='UNCLAIMED'){SB.textContent='UNCLAIMED — add HeatWhisper in Home Assistant to provision API encryption, then turn ON "Unlock Register Picker" to make changes.';}
+  else if(!unlocked){SB.textContent=sm+' (locked) — turn ON "Unlock Register Picker" in Home Assistant to edit registers, change mode, or enable control (auto-locks after 15 min).';}
+  else{SB.textContent=sm+' (unlocked for configuration) · Bus: '+(j.bus_healthy?'healthy':'stale')+' · Last write: '+(j.write_status||'none');}
+  for(const b of [NMG,NMA,MG,MN,RST,CG,CO]){if(b)b.disabled=!unlocked;}
+  if(j.ota_upload_supported){
+    OB.style.display='block';
+    const otaOpen=!!j.ota_upload_unlocked;
+    if(OG)OG.disabled=!otaOpen;
+    if(OF)OF.disabled=!otaOpen;
+    OS.textContent=otaOpen?'(UNLOCKED for 5 min — one-shot auto-locks after upload)':'(locked — turn ON "Unlock Firmware Upload" in Home Assistant for 5 min)';
+  }else{OB.style.display='none';}
+  if(j.security_mode==='control'||j.control_pending_reboot){
+    CEW.style.display='none';CDW.style.display='block';
+    CS.textContent=j.control_pending_reboot?'(saved — press Restart HeatWhisper in Home Assistant to activate)':'(ACTIVE)';
+  }else{
+    CEW.style.display='block';CDW.style.display='none';
+    CS.textContent=j.security_mode==='claimed'?'(read-only until enabled)':'(unclaimed — add in Home Assistant first)';
+  }
+  if(NM){NM.innerHTML=(j.models||[]).map(m=>'<option'+(m.m===(j.model||'F750')?' selected':'')+'>'+esc(m.m)+'</option>').join('');}
+  MM.innerHTML=(j.modbus_models||[]).map(m=>'<option>'+esc(m)+'</option>').join('');
+  if(j.runtime&&j.runtime.model)MM.value=j.runtime.model;
+  const showModbus=!!j.experimental_models||j.proto==='modbus';
+  DET.style.display=showModbus?'block':'none';
+  if(j.reboot_required){BAN.style.display='block';BAN.textContent='Pump model changed after startup. Existing entities and picker rows remain on the frozen active model; reboot to rebuild for the new model.';}
+  else if(j.suggest_modbus&&showModbus){BAN.style.display='block';DET.open=true;MAINT.open=true;
+    BAN.textContent='No NIBE pump detected yet — fresh/unknown MODBUS40 installs must set protocol and model in YAML and flash.';}
+  else{BAN.style.display='none';BAN.textContent='';}
+  if(j.ota_upload_unlocked||j.reboot_required)MAINT.open=true;
+  RN.textContent=j.modbus40_seen==1||j.modbus40_seen=='1'?'Pump is polling MODBUS40 (0x20) — reads/writes live.':'Pump has not polled 0x20 yet — enable Modbus in 5.2 (keep RMU OFF), then reboot.';
+  updateSteps();
+  if(!keep){render();}else{updateBar();}
+  if(preserveEdits)RM.textContent=keep?'Status refreshed (unsaved edits preserved).':'Status refreshed.';
 }
+function loadStatus(preserveEdits){
+  if(preserveEdits)RM.textContent='Refreshing…';
+  fetch('?format=json').then(r=>r.json()).then(j=>applyStatus(j,preserveEdits)).catch(e=>{if(preserveEdits)RM.textContent='Refresh failed: '+e;});
+}
+L.onchange=e=>{
+  const t=e.target;if(!t||!t.dataset||!t.dataset.a)return;
+  const r=regMap.get(Number(t.dataset.a));if(!r)return;
+  if(t.classList.contains('enc')){
+    const was=r.en;r.en=t.checked;if(!was&&r.en&&r.tier>0)r.ro=!!r.uncl;
+  }else if(t.classList.contains('roc')){
+    if(r.tier>0)r.ro=t.checked;
+  }else return;
+  const li=t.closest('li');
+  if(li){
+    if(E.checked&&!r.en){li.remove();}
+    else{
+      const eff=li.querySelector('.effk'),rw=li.querySelector('.rowrap');
+      if(eff)eff.textContent=(r.tier===0||r.ro)?'sensor':r.kind;
+      if(rw)rw.innerHTML=roHtml(r);
+    }
+  }
+  updateBar();updateWarn();
+};
+if(RB)RB.onclick=()=>loadStatus(true);
+if(PD)PD.onclick=()=>{
+  const ds=new Set(DEFS);
+  for(const r of regs){
+    r.en=ds.has(r.a);
+    if(r.en&&r.tier>0)r.ro=true;
+  }
+  render();M.textContent='Applied Defaults preset — click Save selection to persist.';
+};
+if(PO)PO.onclick=()=>{
+  for(const d of DEFS){
+    const r=regMap.get(d);if(!r)continue;
+    const was=r.en;r.en=true;
+    if(OPT.has(d))r.ro=false;
+    else if(d===43005||(!was&&r.tier>0))r.ro=true;
+  }
+  render();M.textContent='Applied Smart Optimizer Essentials preset — click Save selection to persist.';
+};
 if(OG){OG.onclick=()=>{
   if(!OF||!OF.files||!OF.files.length){OM.textContent='Choose a firmware.ota.bin file first.';return;}
   const f=OF.files[0];
@@ -1163,72 +1289,62 @@ if(OG){OG.onclick=()=>{
   const x=new XMLHttpRequest();
   x.open('POST','/heatwhisper/ota/upload');
   x.setRequestHeader('Content-Type','application/octet-stream');
+  x.setRequestHeader('X-HeatWhisper-Request','1');
   x.upload.onprogress=e=>{if(e.lengthComputable)OM.textContent='Uploading '+Math.round(e.loaded*100/e.total)+'%...';};
   x.onload=()=>{
     OM.textContent=x.status===200?'Upload complete — HeatWhisper is rebooting...':'Upload failed ('+x.status+'): '+x.responseText;
     OF.value='';
-    fetch('?format=json').then(r=>r.json()).then(d=>{
-      const u=!!d.ota_upload_unlocked;
-      if(OG)OG.disabled=!u;
-      if(OF)OF.disabled=!u;
-      if(OS)OS.textContent=u?'(UNLOCKED for 5 min — one-shot auto-locks after upload)':'(locked — turn ON "Unlock Firmware Upload" in Home Assistant for 5 min)';
-    }).catch(()=>{});
+    loadStatus(true);
   };
   x.onerror=()=>{OM.textContent='Upload failed (connection error). Refresh page.';};
   x.send(f);
 };}
-if(j.security_mode==='control'||j.control_pending_reboot){
-  CEW.style.display='none';CDW.style.display='block';
-  CS.textContent=j.control_pending_reboot?'(saved — press Restart HeatWhisper in Home Assistant to activate)':'(ACTIVE)';
-}else{
-  CEW.style.display='block';CDW.style.display='none';
-  CS.textContent=j.security_mode==='claimed'?'(read-only until enabled)':'(unclaimed — add in Home Assistant first)';
-}
 if(CG){CG.onclick=()=>{if(!CC.checked){CM.textContent='Tick the confirmation checkbox first.';return;}
-const protoCode=(j.proto==='modbus')?'1':'0';
-fetch('/heatwhisper/control/enable',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},
-body:'model='+encodeURIComponent(j.model||'')+'&protocol='+protoCode+'&firmware='+encodeURIComponent(j.fw_version||'')})
-.then(async r=>{CM.textContent=r.ok?'Control enabled — press "Restart HeatWhisper" in Home Assistant to activate.':'Failed: '+await r.text();})
-.catch(e=>{CM.textContent='Failed: '+e;});};}
-if(CO){CO.onclick=()=>{fetch('/heatwhisper/control/disable',{method:'POST',body:''})
-.then(async r=>{CM.textContent=r.ok?'Control disabled — press "Restart HeatWhisper" in Home Assistant to remove writable entities.':'Failed: '+await r.text();})
-.catch(e=>{CM.textContent='Failed: '+e;});};}
-if(NM){NM.innerHTML=(j.models||[]).map(m=>'<option'+(m.m===(j.model||'F750')?' selected':'')+'>'+esc(m.m)+'</option>').join('');
-NMG.onclick=()=>mpost('mode=nibe&model='+encodeURIComponent(NM.value),'Saved model. Press Restart HeatWhisper in Home Assistant to apply.');
-NMA.onclick=()=>mpost('mode=nibe&model=','Reset to autodetect. Press Restart HeatWhisper in Home Assistant to apply.');}
-if(RST){RST.onclick=()=>{fetch('/heatwhisper/reset_alarm',{method:'POST',body:''}).then(async r=>{RSTM.textContent=r.ok?'Alarm reset queued.':'Failed: '+await r.text()}).catch(e=>{RSTM.textContent='Failed: '+e;});};}
-MM.innerHTML=(j.modbus_models||[]).map(m=>'<option>'+esc(m)+'</option>').join('');
-if(j.runtime&&j.runtime.model)MM.value=j.runtime.model;
-if(j.reboot_required){BAN.textContent='Pump model changed after startup. Existing entities and picker rows remain on the frozen active model; reboot to rebuild for the new model.';}
-else if(j.suggest_modbus){DET.open=true;
-BAN.textContent='No NIBE pump detected yet — fresh/unknown MODBUS40 installs must set protocol and model in YAML and flash.';}
-else BAN.textContent='';
-RN.textContent=j.modbus40_seen==1||j.modbus40_seen=='1'?'Pump is polling MODBUS40 (0x20) — reads/writes live.':'Pump has not polled 0x20 yet — enable Modbus in 5.2 (keep RMU OFF), then reboot.';
-render();});
-S.onclick=()=>{sync();const sel=regs.filter(r=>r.en);
-if(sel.length>50){M.textContent='Too many registers selected ('+sel.length+'/50 max).';return;}
-const wr=sel.filter(r=>r.tier>0&&!r.ro),hr=wr.filter(r=>r.tier===3),un=wr.filter(r=>r.uncl),ad=wr.filter(r=>r.tier===2&&!r.uncl);
-if(hr.length||un.length||ad.length){
-  const parts=['You are enabling writable registers that can change heat pump settings:'];
-  if(hr.length)parts.push('\nHIGH RISK ('+hr.length+') — misuse can damage equipment, underfloor piping, or disable safety/Legionella/fuse limits:\n'+fmtList(hr));
-  if(un.length)parts.push('\nNO CATALOG RANGE ('+un.length+') — firmware falls back to raw integer type bounds:\n'+fmtList(un));
-  if(ad.length)parts.push('\nINSTALLER / ADVANCED ('+ad.length+') — verify against your pump manual:\n'+fmtList(ad));
-  parts.push('\nTip: tick "Read-only (sensor)" on any row to monitor safely without writes.\n\nProceed and save?');
-  if(!confirm(parts.join('\n')))return;
+  const j=curMeta||{};
+  const protoCode=(j.proto==='modbus')?'1':'0';
+  fetch('/heatwhisper/control/enable',{method:'POST',headers:HDRS,
+  body:'model='+encodeURIComponent(j.model||'')+'&protocol='+protoCode+'&firmware='+encodeURIComponent(j.fw_version||'')})
+  .then(async r=>{if(r.ok){needsRestart=true;updateSteps();CM.textContent='Control enabled — press "Restart HeatWhisper" in Home Assistant to activate.';loadStatus(true);}
+  else{CM.textContent='Failed: '+await r.text();}})
+  .catch(e=>{CM.textContent='Failed: '+e;});};}
+if(CO){CO.onclick=()=>{fetch('/heatwhisper/control/disable',{method:'POST',headers:{'X-HeatWhisper-Request':'1'},body:''})
+  .then(async r=>{if(r.ok){needsRestart=true;updateSteps();CM.textContent='Control disabled — press "Restart HeatWhisper" in Home Assistant to remove writable entities.';loadStatus(true);}
+  else{CM.textContent='Failed: '+await r.text();}})
+  .catch(e=>{CM.textContent='Failed: '+e;});};}
+function mpost(b,ok,targetEl){
+  const out=targetEl||GM;
+  fetch('/heatwhisper/registers/mode',{method:'POST',headers:HDRS,body:b})
+  .then(async r=>{if(r.ok){needsRestart=true;updateSteps();out.textContent=ok;}else{out.textContent='Save failed: '+await r.text();}})
+  .catch(e=>{out.textContent='Save failed: '+e;});
 }
-const a=sel.map(r=>r.a+(r.tier>0&&r.ro?':r':'')).join(',');
-fetch('/heatwhisper/registers/save',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},
-body:'addrs='+encodeURIComponent(a)}).then(async r=>{
-M.textContent=r.ok?'Saved. Press Restart HeatWhisper in Home Assistant to apply.':'Save failed: '+await r.text()})
-.catch(e=>M.textContent='Save failed: '+e);};
-Q.oninput=render;E.onchange=render;L.onchange=render;
+if(NMG)NMG.onclick=()=>mpost('mode=nibe&model='+encodeURIComponent(NM.value),'Saved model. Press Restart HeatWhisper in Home Assistant to apply.',NMM);
+if(NMA)NMA.onclick=()=>mpost('mode=nibe&model=','Reset to autodetect. Press Restart HeatWhisper in Home Assistant to apply.',NMM);
+if(MG)MG.onclick=()=>mpost('mode=modbus&model='+encodeURIComponent(MM.value),'Saved. Press Restart HeatWhisper in Home Assistant to apply — values should appear within ~30s.',GM);
+if(MN)MN.onclick=()=>mpost('mode=nibe','Saved. Press Restart HeatWhisper in Home Assistant to apply.',GM);
+if(RST)RST.onclick=()=>{fetch('/heatwhisper/reset_alarm',{method:'POST',headers:{'X-HeatWhisper-Request':'1'},body:''}).then(async r=>{RSTM.textContent=r.ok?'Alarm reset queued.':'Failed: '+await r.text();}).catch(e=>{RSTM.textContent='Failed: '+e;});};
+S.onclick=()=>{
+  const sel=regs.filter(r=>r.en);
+  if(sel.length>50){M.textContent='Too many registers selected ('+sel.length+'/50 max).';return;}
+  const wr=sel.filter(r=>r.tier>0&&!r.ro),hr=wr.filter(r=>r.tier===3),un=wr.filter(r=>r.uncl),ad=wr.filter(r=>r.tier===2&&!r.uncl);
+  if(hr.length||un.length||ad.length){
+    const parts=['You are enabling writable registers that can change heat pump settings:'];
+    if(hr.length)parts.push('\nHIGH RISK ('+hr.length+') — misuse can damage equipment, underfloor piping, or disable safety/Legionella/fuse limits:\n'+fmtList(hr));
+    if(un.length)parts.push('\nNO CATALOG RANGE ('+un.length+') — firmware falls back to raw integer type bounds:\n'+fmtList(un));
+    if(ad.length)parts.push('\nINSTALLER / ADVANCED ('+ad.length+') — verify against your pump manual:\n'+fmtList(ad));
+    parts.push('\nTip: tick "Read-only (sensor)" on any row to monitor safely without writes.\n\nProceed and save?');
+    if(!confirm(parts.join('\n')))return;
+  }
+  const a=sel.map(r=>r.a+(r.tier>0&&r.ro?':r':'')).join(',');
+  fetch('/heatwhisper/registers/save',{method:'POST',headers:HDRS,body:'addrs='+encodeURIComponent(a)})
+  .then(async r=>{if(r.ok){savedSnap=a;needsRestart=true;updateBar();updateSteps();M.textContent='Saved. Press Restart HeatWhisper in Home Assistant to apply.';}
+  else{M.textContent='Save failed: '+await r.text();}})
+  .catch(e=>{M.textContent='Save failed: '+e;});
+};
+Q.oninput=()=>{clearTimeout(qTimer);qTimer=setTimeout(render,120);};
+E.onchange=render;
 TF.onchange=()=>{if(Number(TF.value)>=2)ADV.checked=true;render();};
 ADV.onchange=()=>{if(!ADV.checked&&Number(TF.value)>=2)TF.value='-1';render();};
-function mpost(b,ok){fetch('/heatwhisper/registers/mode',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},
-body:b}).then(async r=>{GM.textContent=r.ok?ok:'Save failed: '+await r.text()}).catch(e=>GM.textContent='Save failed: '+e);}
-MG.onclick=()=>mpost('mode=modbus&model='+encodeURIComponent(MM.value),
-'Saved. Press Restart HeatWhisper in Home Assistant to apply — values should appear within ~30s.');
-MN.onclick=()=>mpost('mode=nibe','Saved. Press Restart HeatWhisper in Home Assistant to apply.');
+loadStatus(false);
 </script></body></html>)HTML";
 bool HeatWhisperPickerHandler::canHandle(AsyncWebServerRequest *request) const {
 #ifdef USE_ESP32
@@ -1246,6 +1362,79 @@ bool HeatWhisperPickerHandler::canHandle(AsyncWebServerRequest *request) const {
          (m == HTTP_POST && url == ESPHOME_F("/heatwhisper/reset_alarm")) ||
          (m == HTTP_POST && url == ESPHOME_F("/heatwhisper/ota/upload"));
 }
+static bool req_header_value_(AsyncWebServerRequest *request, const char *name, std::string *out) {
+  if (request == nullptr || name == nullptr || out == nullptr) return false;
+#ifdef USE_ESP32
+  auto val = request->get_header(name);
+  if (!val.has_value()) return false;
+  *out = std::move(val.value());
+  return true;
+#else
+  if (!request->hasHeader(name)) return false;
+  *out = request->header(name).c_str();
+  return true;
+#endif
+}
+static std::string trim_ascii_(std::string s) {
+  size_t b = 0;
+  while (b < s.size() && (s[b] == ' ' || s[b] == '\t')) b++;
+  size_t e = s.size();
+  while (e > b && (s[e - 1] == ' ' || s[e - 1] == '\t')) e--;
+  return s.substr(b, e - b);
+}
+static bool ascii_ieq_(const std::string &a, const std::string &b) {
+  if (a.size() != b.size()) return false;
+  for (size_t i = 0; i < a.size(); i++) {
+    char ca = (a[i] >= 'A' && a[i] <= 'Z') ? (char) (a[i] + 32) : a[i];
+    char cb = (b[i] >= 'A' && b[i] <= 'Z') ? (char) (b[i] + 32) : b[i];
+    if (ca != cb) return false;
+  }
+  return true;
+}
+static std::string strip_default_http_port_(std::string host) {
+  if (host.size() > 3 && host.compare(host.size() - 3, 3, ":80") == 0) {
+    host.resize(host.size() - 3);
+  }
+  return host;
+}
+bool HeatWhisperPickerHandler::check_csrf_(AsyncWebServerRequest *request) const {
+  std::string hdr;
+  if (!req_header_value_(request, "X-HeatWhisper-Request", &hdr) || trim_ascii_(hdr) != "1") {
+    return false;
+  }
+  std::string origin;
+  if (req_header_value_(request, "Origin", &origin)) {
+    origin = trim_ascii_(origin);
+    if (!origin.empty()) {
+      size_t scheme_end = origin.find("://");
+      if (scheme_end == std::string::npos || scheme_end == 0) return false;
+      std::string scheme = origin.substr(0, scheme_end);
+      size_t auth_start = scheme_end + 3;
+      size_t path_start = origin.find('/', auth_start);
+      std::string authority = (path_start == std::string::npos)
+                                  ? origin.substr(auth_start)
+                                  : origin.substr(auth_start, path_start - auth_start);
+      if (authority.empty()) return false;
+      std::string host;
+      if (!req_header_value_(request, "Host", &host)) return false;
+      host = trim_ascii_(host);
+      if (host.empty()) return false;
+      if (ascii_ieq_(scheme, "http")) {
+        authority = strip_default_http_port_(std::move(authority));
+        host = strip_default_http_port_(std::move(host));
+      }
+      if (!ascii_ieq_(authority, host)) return false;
+    }
+  }
+  std::string sfs;
+  if (req_header_value_(request, "Sec-Fetch-Site", &sfs)) {
+    sfs = trim_ascii_(sfs);
+    if (!sfs.empty() && !ascii_ieq_(sfs, "same-origin") && !ascii_ieq_(sfs, "none")) {
+      return false;
+    }
+  }
+  return true;
+}
 void HeatWhisperPickerHandler::handleRequest(AsyncWebServerRequest *request) {
   if (request->method() == HTTP_POST) {
 #ifdef USE_ESP32
@@ -1258,6 +1447,10 @@ void HeatWhisperPickerHandler::handleRequest(AsyncWebServerRequest *request) {
 #ifdef HW_HAS_WEB_OTA
       this->handle_ota_upload_response_(request);
 #else
+      if (!this->check_csrf_(request)) {
+        request->send(403, "text/plain", "forbidden: missing or invalid CSRF header");
+        return;
+      }
       request->send(404, "text/plain", "web firmware upload is unsupported on this board");
 #endif
       return;
@@ -1271,6 +1464,10 @@ void HeatWhisperPickerHandler::handleRequest(AsyncWebServerRequest *request) {
       return;
     }
     if (url == ESPHOME_F("/heatwhisper/reset_alarm")) {
+      if (!this->check_csrf_(request)) {
+        request->send(403, "text/plain", "forbidden: missing or invalid CSRF header");
+        return;
+      }
       if (!this->parent_->picker_unlocked()) {
         request->send(403, "text/plain", "picker locked: turn ON Unlock Register Picker in Home Assistant");
         return;
@@ -1290,10 +1487,17 @@ void HeatWhisperPickerHandler::handleRequest(AsyncWebServerRequest *request) {
     return;
   }
   if (request->hasArg("format") && request->arg("format") == "json") {
-    request->send(200, "application/json", this->list_json_().c_str());
+    this->send_list_json_(request);
     return;
   }
-  request->send(200, "text/html", HW_PICKER_HTML);
+  this->send_picker_html_(request);
+}
+void HeatWhisperPickerHandler::send_picker_html_(AsyncWebServerRequest *request) const {
+  auto *resp = request->beginResponse(
+      200, "text/html", reinterpret_cast<const uint8_t *>(HW_PICKER_HTML), sizeof(HW_PICKER_HTML) - 1);
+  resp->addHeader("Cache-Control", "no-store");
+  resp->addHeader("X-Content-Type-Options", "nosniff");
+  request->send(resp);
 }
 static void picker_esc_(std::string &o, const char *s) {
   for (; *s; s++) {
@@ -1306,142 +1510,243 @@ static void picker_esc_(std::string &o, const char *s) {
     else o += c;
   }
 }
+struct HeatWhisperPickerHandler::ListJsonCursor {
+  explicit ListJsonCursor(const HeatWhisperComponent *parent);
+  size_t read(char *out, size_t max_len);
+ private:
+  void produce_next_();
+  const HeatWhisperComponent *parent_;
+  HeatWhisperComponent *mut_parent_;
+  const HwModel *am_{nullptr};
+  uint16_t n_{0};
+  uint16_t idx_{0};
+  bool have_model_{false};
+  const char *model_{""};
+  bool first_row_{true};
+  struct SelEntry { uint16_t addr; bool ro; };
+  SelEntry sel_sorted_[HW_MAX_SELECTION]{};
+  uint16_t sel_n_{0};
+  enum Stage : uint8_t { HEADER = 0, ROWS = 1, FOOTER = 2, DONE = 3 } stage_{HEADER};
+  std::string pending_;
+  size_t pending_off_{0};
+};
 std::string HeatWhisperPickerHandler::list_json_() const {
+  ListJsonCursor cursor(this->parent_);
+  std::string out;
+  char buf[1024];
+  for (;;) {
+    size_t got = cursor.read(buf, sizeof(buf));
+    if (got == 0) break;
+    out.append(buf, got);
+  }
+  return out;
+}
+HeatWhisperPickerHandler::ListJsonCursor::ListJsonCursor(const HeatWhisperComponent *parent)
+    : parent_(parent), mut_parent_(const_cast<HeatWhisperComponent *>(parent)) {
   // Active model's rows (fallback while unknown); member meta_for keeps the
   // picker and create_entities on the same metadata.
-  const HwModel *am = this->parent_->active_model();
-  uint16_t n = am != nullptr ? am->meta_n : HW_FALLBACK_META_N;
-  bool have_model = this->parent_->model_known();
-  const char *model = am != nullptr ? am->name : "";  // frozen active model after a mismatch
+  am_ = parent_->active_model();
+  n_ = am_ != nullptr ? am_->meta_n : HW_FALLBACK_META_N;
+  have_model_ = parent_->model_known();
+  model_ = am_ != nullptr ? am_->name : "";  // frozen active model after a mismatch
   HeatWhisperSelection sel{};
   const uint16_t *cur = HW_DEFAULTS;  // effective set mirrors create_entities: saved, else defaults
   uint16_t cn = HW_DEFAULTS_N;
-  bool has_saved = this->parent_->load_selection(&sel);
+  bool has_saved = mut_parent_->load_selection(&sel);
   if (has_saved) { cur = sel.addrs; cn = sel.count; }
-  static const char *KINDS[] = {"sensor", "number", "switch", "select"};
-  std::string o;
-  o.reserve((size_t) n * 88 + 512);
-  o += "{\"model\":";
-  if (have_model) {
-    o += '"';
-    picker_esc_(o, model);
-    o += '"';
-  } else {
-    o += "null";  // waiting for pump announcement; page renders the notice
+  uint16_t lim = std::min<uint16_t>(cn, HW_MAX_SELECTION);
+  for (uint16_t c = 0; c < lim; c++) {
+    sel_sorted_[sel_n_++] = {cur[c], has_saved ? sel.is_ro(c) : true};
   }
-  o += ",\"addrs\":[";
-  bool first = true;
-  char num[8];
-  for (uint16_t i = 0; i < n; i++) {
-    uint16_t addr = am != nullptr ? HW_META_POOL[am->meta_idx[i]].addr : HW_FALLBACK_META[i].addr;
-    const HwMeta *meta = this->parent_->meta_for(addr);
-    if (meta == nullptr) continue;
-    const char *title = base_name_for(addr);  // HA-identical display names (Task 3 override table)
-    if (title == nullptr) title = HW_STRINGS[meta->title_idx];
-    if (title == nullptr) continue;
-    int8_t hkind = meta->hint_kind;
-    HwTier tier = safety::effective_tier(addr, meta->rw);
-    bool uncl = safety::is_unclamped(addr, meta->rw, meta->min, meta->max, hkind);
-    uint8_t kind = safety::resolve_kind(addr, meta->rw, hkind, false);
-    if (addr < 20000 && kind != 0) kind = 0;  // 1xxxx range: queue_write drops writes, offer read-only
-    bool en = false;
-    bool ro = (tier == HW_TIER_RO) || uncl;
-    for (uint16_t c = 0; c < cn; c++) {
-      if (cur[c] == addr) {
-        en = true;
-        ro = (tier == HW_TIER_RO) || (has_saved ? sel.is_ro(c) : true);
-        break;
-      }
+  std::sort(sel_sorted_, sel_sorted_ + sel_n_,
+            [](const SelEntry &a, const SelEntry &b) { return a.addr < b.addr; });
+  pending_.reserve(512);
+}
+size_t HeatWhisperPickerHandler::ListJsonCursor::read(char *out, size_t max_len) {
+  size_t written = 0;
+  while (written < max_len) {
+    if (pending_off_ >= pending_.size()) {
+      if (stage_ == DONE) break;
+      pending_.clear();
+      pending_off_ = 0;
+      produce_next_();
+      if (pending_.empty()) continue;
     }
-    if (!first) o += ',';
-    first = false;
-    snprintf(num, sizeof(num), "%u", addr);
-    o += "{\"a\":";
-    o += num;
-    o += ",\"t\":\"";
-    picker_esc_(o, title);
-    o += "\",\"u\":\"";
-    picker_esc_(o, HW_STRINGS[meta->unit_idx]);
-    o += "\",\"kind\":\"";
-    o += KINDS[kind > 3 ? 0 : kind];
-    o += "\",\"en\":";
-    o += en ? '1' : '0';
-    o += ",\"tier\":";
-    o += (char)('0' + (uint8_t) tier);
-    if (ro) o += ",\"ro\":1";
-    if (uncl) o += ",\"uncl\":1";
-    o += '}';
+    size_t avail = pending_.size() - pending_off_;
+    size_t take = std::min(avail, max_len - written);
+    memcpy(out + written, pending_.data() + pending_off_, take);
+    pending_off_ += take;
+    written += take;
   }
-  // ponytail: everything above is byte-identical to the Nibe path; union suffix only.
-  // Active proto is the configured mode; per-model proto from HW_TRANSPORTS membership
-  // (Nibe maps double as MODBUS40 maps, same register numbers). In modbus mode the
-  // addrs above already narrow to the configured model_ via the same lookup.
-  o += "],\"proto\":\"";
-  o += this->parent_->is_modbus() ? "modbus" : "nibe";
-  o += "\",\"models\":[";
-  bool first_model = true;
-  for (uint8_t m = 0; m < HW_MODELS_N; m++) {
-    if (!HW_MODELS[m].stable && !this->parent_->experimental_models()) continue;
-    bool modbus_capable = false;
-    for (uint8_t t = 0; t < HW_TRANSPORTS_N; t++)
-      if (HW_TRANSPORTS[t].model_idx == m) { modbus_capable = true; break; }
-    if (!first_model) o += ',';
-    first_model = false;
-    o += "{\"m\":\"";
-    picker_esc_(o, HW_MODELS[m].name);
-    o += "\",\"proto\":\"";
-    o += modbus_capable ? "modbus" : "nibe";
-    o += "\"}";
+  return written;
+}
+void HeatWhisperPickerHandler::ListJsonCursor::produce_next_() {
+  if (stage_ == HEADER) {
+    pending_ += "{\"model\":";
+    if (have_model_) {
+      pending_ += '"';
+      picker_esc_(pending_, model_);
+      pending_ += '"';
+    } else {
+      pending_ += "null";  // waiting for pump announcement; page renders the notice
+    }
+    pending_ += ",\"addrs\":[";
+    stage_ = ROWS;
+    return;
   }
-  // Runtime Modbus override (no recompile): effective mode + model echo, plus
-  // suggest_modbus while no NIBE announcement heard — the page emphasizes the
-  // Modbus section then, collapses it once a model is known.
-  const std::string &rmodel = this->parent_->get_model();
-  o += "],\"runtime\":{\"mode\":\"";
-  o += this->parent_->is_modbus() ? "modbus" : "nibe";
-  o += "\",\"model\":\"";
-  picker_esc_(o, model);
-  o += "\"},\"reboot_required\":";
-  o += this->parent_->model_reboot_required() ? '1' : '0';
-  o += ",\"suggest_modbus\":";
-  o += rmodel.empty() ? '1' : '0';
-  // MODBUS40 poll status: whether the pump has polled 0x20 yet.
-  o += ",\"modbus40_seen\":";
-  o += this->parent_->modbus40_seen() ? '1' : '0';
-  o += ",\"modbus_models\":[";
-  bool mfirst = true;
-  for (uint8_t t = 0; t < HW_TRANSPORTS_N; t++) {
-    uint8_t mi = HW_TRANSPORTS[t].model_idx;
-    if (mi >= HW_MODELS_N) continue;
-    if (!HW_MODELS[mi].stable && !this->parent_->experimental_models()) continue;
-    if (!mfirst) o += ',';
-    mfirst = false;
-    o += '"';
-    picker_esc_(o, HW_MODELS[mi].name);
-    o += '"';
+  if (stage_ == ROWS) {
+    static const char *KINDS[] = {"sensor", "number", "switch", "select"};
+    char num[48];
+    while (idx_ < n_) {
+      uint16_t addr = am_ != nullptr ? HW_META_POOL[am_->meta_idx[idx_]].addr : HW_FALLBACK_META[idx_].addr;
+      idx_++;
+      const HwMeta *meta = parent_->meta_for(addr);
+      if (meta == nullptr) continue;
+      const char *title = base_name_for(addr);  // HA-identical display names (Task 3 override table)
+      if (title == nullptr) title = HW_STRINGS[meta->title_idx];
+      if (title == nullptr) continue;
+      int8_t hkind = meta->hint_kind;
+      HwTier tier = safety::effective_tier(addr, meta->rw);
+      bool uncl = safety::is_unclamped(addr, meta->rw, meta->min, meta->max, hkind);
+      uint8_t kind = safety::resolve_kind(addr, meta->rw, hkind, false);
+      if (addr < 20000 && kind != 0) kind = 0;  // 1xxxx range: queue_write drops writes, offer read-only
+      auto it = std::lower_bound(sel_sorted_, sel_sorted_ + sel_n_, addr,
+                                 [](const SelEntry &e, uint16_t a) { return e.addr < a; });
+      bool en = (it != sel_sorted_ + sel_n_ && it->addr == addr);
+      bool ro = (tier == HW_TIER_RO) || (en ? it->ro : uncl);
+      if (!first_row_) pending_ += ',';
+      first_row_ = false;
+      snprintf(num, sizeof(num), "%u", addr);
+      pending_ += "{\"a\":";
+      pending_ += num;
+      pending_ += ",\"t\":\"";
+      picker_esc_(pending_, title);
+      pending_ += "\",\"u\":\"";
+      picker_esc_(pending_, HW_STRINGS[meta->unit_idx]);
+      pending_ += "\",\"kind\":\"";
+      pending_ += KINDS[kind > 3 ? 0 : kind];
+      pending_ += "\",\"en\":";
+      pending_ += en ? '1' : '0';
+      pending_ += ",\"tier\":";
+      pending_ += (char)('0' + (uint8_t) tier);
+      if (ro) pending_ += ",\"ro\":1";
+      if (uncl) pending_ += ",\"uncl\":1";
+      if (meta->min != 0 || meta->max != 0) {
+        snprintf(num, sizeof(num), ",\"min\":%ld,\"max\":%ld", (long) meta->min, (long) meta->max);
+        pending_ += num;
+      }
+      if (meta->factor != 0 && meta->factor != 1) {
+        snprintf(num, sizeof(num), ",\"f\":%d", (int) meta->factor);
+        pending_ += num;
+      }
+      pending_ += '}';
+      return;
+    }
+    stage_ = FOOTER;
   }
-  o += "],\"experimental_models\":";
-  o += this->parent_->experimental_models() ? '1' : '0';
-  o += ",\"security_mode\":\"";
-  o += this->parent_->security_mode_text();
-  o += "\",\"picker_unlocked\":";
-  o += this->parent_->picker_unlocked() ? '1' : '0';
-  o += ",\"control_pending_reboot\":";
-  o += this->parent_->control_pending_reboot() ? '1' : '0';
-  o += ",\"fw_version\":\"";
-  picker_esc_(o, HW_FW_VERSION);
-  o += "\",\"bus_healthy\":";
-  o += this->parent_->bus_healthy() ? '1' : '0';
-  o += ",\"write_status\":\"";
-  picker_esc_(o, this->parent_->write_status_text());
-  o += "\",\"ota_upload_supported\":";
-  o += this->parent_->ota_upload_supported() ? '1' : '0';
-  o += ",\"ota_upload_unlocked\":";
-  o += this->parent_->ota_upload_unlocked() ? '1' : '0';
-  o += '}';
-  return o;
+  if (stage_ == FOOTER) {
+    // ponytail: everything above is byte-identical to the Nibe path; union suffix only.
+    // Active proto is the configured mode; per-model proto from HW_TRANSPORTS membership
+    // (Nibe maps double as MODBUS40 maps, same register numbers). In modbus mode the
+    // addrs above already narrow to the configured model_ via the same lookup.
+    pending_ += "],\"proto\":\"";
+    pending_ += parent_->is_modbus() ? "modbus" : "nibe";
+    pending_ += "\",\"models\":[";
+    bool first_model = true;
+    for (uint8_t m = 0; m < HW_MODELS_N; m++) {
+      if (!HW_MODELS[m].stable && !parent_->experimental_models()) continue;
+      bool modbus_capable = false;
+      for (uint8_t t = 0; t < HW_TRANSPORTS_N; t++)
+        if (HW_TRANSPORTS[t].model_idx == m) { modbus_capable = true; break; }
+      if (!first_model) pending_ += ',';
+      first_model = false;
+      pending_ += "{\"m\":\"";
+      picker_esc_(pending_, HW_MODELS[m].name);
+      pending_ += "\",\"proto\":\"";
+      pending_ += modbus_capable ? "modbus" : "nibe";
+      pending_ += "\"}";
+    }
+    // Runtime Modbus override (no recompile): effective mode + model echo, plus
+    // suggest_modbus while no NIBE announcement heard — the page emphasizes the
+    // Modbus section then, collapses it once a model is known.
+    const std::string &rmodel = parent_->get_model();
+    pending_ += "],\"runtime\":{\"mode\":\"";
+    pending_ += parent_->is_modbus() ? "modbus" : "nibe";
+    pending_ += "\",\"model\":\"";
+    picker_esc_(pending_, model_);
+    pending_ += "\"},\"reboot_required\":";
+    pending_ += parent_->model_reboot_required() ? '1' : '0';
+    pending_ += ",\"suggest_modbus\":";
+    pending_ += rmodel.empty() ? '1' : '0';
+    // MODBUS40 poll status: whether the pump has polled 0x20 yet.
+    pending_ += ",\"modbus40_seen\":";
+    pending_ += parent_->modbus40_seen() ? '1' : '0';
+    pending_ += ",\"modbus_models\":[";
+    bool mfirst = true;
+    for (uint8_t t = 0; t < HW_TRANSPORTS_N; t++) {
+      uint8_t mi = HW_TRANSPORTS[t].model_idx;
+      if (mi >= HW_MODELS_N) continue;
+      if (!HW_MODELS[mi].stable && !parent_->experimental_models()) continue;
+      if (!mfirst) pending_ += ',';
+      mfirst = false;
+      pending_ += '"';
+      picker_esc_(pending_, HW_MODELS[mi].name);
+      pending_ += '"';
+    }
+    pending_ += "],\"experimental_models\":";
+    pending_ += parent_->experimental_models() ? '1' : '0';
+    pending_ += ",\"security_mode\":\"";
+    pending_ += parent_->security_mode_text();
+    pending_ += "\",\"picker_unlocked\":";
+    pending_ += parent_->picker_unlocked() ? '1' : '0';
+    pending_ += ",\"control_pending_reboot\":";
+    pending_ += parent_->control_pending_reboot() ? '1' : '0';
+    pending_ += ",\"fw_version\":\"";
+    picker_esc_(pending_, HW_FW_VERSION);
+    pending_ += "\",\"bus_healthy\":";
+    pending_ += parent_->bus_healthy() ? '1' : '0';
+    pending_ += ",\"write_status\":\"";
+    picker_esc_(pending_, parent_->write_status_text());
+    pending_ += "\",\"ota_upload_supported\":";
+    pending_ += parent_->ota_upload_supported() ? '1' : '0';
+    pending_ += ",\"ota_upload_unlocked\":";
+    pending_ += parent_->ota_upload_unlocked() ? '1' : '0';
+    pending_ += '}';
+    stage_ = DONE;
+  }
+}
+void HeatWhisperPickerHandler::send_list_json_(AsyncWebServerRequest *request) const {
+#ifdef USE_ESP32
+  httpd_resp_set_status(*request, HTTPD_200);
+  httpd_resp_set_type(*request, "application/json");
+  httpd_resp_set_hdr(*request, "Cache-Control", "no-store");
+  httpd_resp_set_hdr(*request, "X-Content-Type-Options", "nosniff");
+  auto cursor = std::make_unique<ListJsonCursor>(this->parent_);
+  static constexpr size_t kChunkSize = 1536;
+  std::unique_ptr<char[]> chunk(new char[kChunkSize]);
+  for (;;) {
+    size_t got = cursor->read(chunk.get(), kChunkSize);
+    if (got == 0) break;
+    if (httpd_resp_send_chunk(*request, chunk.get(), (ssize_t) got) != ESP_OK) return;
+  }
+  httpd_resp_send_chunk(*request, nullptr, 0);
+#else
+  auto cursor = std::make_shared<ListJsonCursor>(this->parent_);
+  auto *resp = request->beginChunkedResponse(
+      "application/json",
+      [cursor](uint8_t *buffer, size_t max_len, size_t /*index*/) -> size_t {
+        return cursor->read(reinterpret_cast<char *>(buffer), max_len);
+      });
+  resp->addHeader("Cache-Control", "no-store");
+  resp->addHeader("X-Content-Type-Options", "nosniff");
+  request->send(resp);
+#endif
 }
 void HeatWhisperPickerHandler::handle_control_enable_(AsyncWebServerRequest *request) {
+  if (!this->check_csrf_(request)) {
+    request->send(403, "text/plain", "forbidden: missing or invalid CSRF header");
+    return;
+  }
   if (!this->parent_->api_provisioned()) {
     request->send(403, "text/plain", "unclaimed device: add HeatWhisper in Home Assistant first");
     return;
@@ -1468,6 +1773,10 @@ void HeatWhisperPickerHandler::handle_control_enable_(AsyncWebServerRequest *req
   request->send(200, "text/plain", "saved,reboot");
 }
 void HeatWhisperPickerHandler::handle_control_disable_(AsyncWebServerRequest *request) {
+  if (!this->check_csrf_(request)) {
+    request->send(403, "text/plain", "forbidden: missing or invalid CSRF header");
+    return;
+  }
   if (!this->parent_->api_provisioned()) {
     request->send(403, "text/plain", "unclaimed device: add HeatWhisper in Home Assistant first");
     return;
@@ -1480,6 +1789,10 @@ void HeatWhisperPickerHandler::handle_control_disable_(AsyncWebServerRequest *re
   request->send(200, "text/plain", "disabled,reboot");
 }
 void HeatWhisperPickerHandler::handle_save_(AsyncWebServerRequest *request) {
+  if (!this->check_csrf_(request)) {
+    request->send(403, "text/plain", "forbidden: missing or invalid CSRF header");
+    return;
+  }
   if (!this->parent_->api_provisioned()) {
     request->send(403, "text/plain", "unclaimed device: add HeatWhisper in Home Assistant first");
     return;
@@ -1534,6 +1847,10 @@ void HeatWhisperPickerHandler::handle_save_(AsyncWebServerRequest *request) {
   request->send(200, "text/plain", "saved,reboot");
 }
 void HeatWhisperPickerHandler::handle_mode_save_(AsyncWebServerRequest *request) {
+  if (!this->check_csrf_(request)) {
+    request->send(403, "text/plain", "forbidden: missing or invalid CSRF header");
+    return;
+  }
   if (!this->parent_->api_provisioned()) {
     request->send(403, "text/plain", "unclaimed device: add HeatWhisper in Home Assistant first");
     return;
@@ -1606,6 +1923,9 @@ void HeatWhisperPickerHandler::handleBody(AsyncWebServerRequest *request, uint8_
   std::lock_guard<std::mutex> lock(this->ota_mu_);
   if (index == 0) {
     if (this->ota_request_ != nullptr && this->ota_request_ != request) {
+      return;
+    }
+    if (!this->check_csrf_(request)) {
       return;
     }
     this->ota_request_ = request;
@@ -1710,6 +2030,22 @@ void HeatWhisperPickerHandler::handleBody(AsyncWebServerRequest *request, uint8_
 #ifdef HW_HAS_WEB_OTA
 void HeatWhisperPickerHandler::handle_ota_upload_response_(AsyncWebServerRequest *request) {
   std::lock_guard<std::mutex> lock(this->ota_mu_);
+  if (!this->check_csrf_(request)) {
+    if (this->ota_request_ == request) {
+      if (this->ota_backend_) {
+        this->ota_backend_->abort();
+        this->ota_backend_.reset();
+      }
+      this->ota_request_ = nullptr;
+      this->ota_written_ = 0;
+      this->ota_total_ = 0;
+      this->ota_status_code_ = 0;
+      this->ota_done_ = false;
+      this->ota_error_.clear();
+    }
+    request->send(403, "text/plain", "forbidden: missing or invalid CSRF header");
+    return;
+  }
   if (this->ota_request_ != nullptr && this->ota_request_ != request) {
     request->send(409, "text/plain", "firmware upload already in progress");
     return;

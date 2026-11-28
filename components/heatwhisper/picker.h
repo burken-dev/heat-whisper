@@ -9,6 +9,8 @@
 #include "esphome/components/ota/ota_backend_factory.h"
 #include <mutex>
 #endif
+#include <cstddef>
+#include <memory>
 #include <string>
 namespace esphome {
 namespace heatwhisper {
@@ -28,7 +30,11 @@ class HeatWhisperPickerHandler final : public AsyncWebHandler, public Component 
   }
   float get_setup_priority() const override { return esphome::setup_priority::AFTER_WIFI; }
  protected:
+  struct ListJsonCursor;
+  bool check_csrf_(AsyncWebServerRequest *request) const;
   std::string list_json_() const;
+  void send_list_json_(AsyncWebServerRequest *request) const;
+  void send_picker_html_(AsyncWebServerRequest *request) const;
   void handle_save_(AsyncWebServerRequest *request);
   void handle_mode_save_(AsyncWebServerRequest *request);
   void handle_control_enable_(AsyncWebServerRequest *request);
