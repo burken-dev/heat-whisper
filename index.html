@@ -12,18 +12,18 @@
 <ol>
 <li><b>Wire power only</b> (leave the pump RS485 disconnected for now). Waveshare ESP32-S3 RS485-CAN: USB-C for flashing, 7–36V screw terminals for running, 120Ω jumper ON for a single-drop bus.</li>
 <li><b>Flash:</b> plug in via USB, click Install, pick the port. The manifest picks ESP32 vs ESP32-S3 automatically. Use <code>https://&lt;user&gt;.github.io/heat-whisper/</code> or <code>python3 -m http.server</code> locally (WebSerial needs HTTPS or localhost, Chrome/Edge).</li>
-<li><b>Wi-Fi:</b> after flashing, click <b>Configure Wi-Fi</b> in the Install dialog (Improv over USB). Skipped it? Join the fallback AP <code>HeatWhisper</code> (password <code>heatwhisper01</code>) and pick your network in the captive portal.</li>
+<li><b>Wi-Fi:</b> after flashing, click <b>Configure Wi-Fi</b> in the Install dialog (Improv over USB). Wi-Fi setup is USB-only; if you skipped it, repeat Improv over USB.</li>
 <li><b>Connect the pump:</b> wire pump A/B to the onboard screw terminals, power up. The bridge autodetects the NIBE model from its announcement — no model setting, no Modbus vs NIBE choice.</li>
-<li><b>Pump menu 5.2</b> (service menu, hold Back 7s): <code>Modbus ON</code> (required for F-series telemetry & auto-detection). Leave all RMU systems OFF — the bridge emulates MODBUS40 (0x20). Check <code>http://&lt;node&gt;/heatwhisper/registers</code> for live model detection.</li>
+<li><b>Pump menu 5.2</b> (service menu, hold Back 7s): <code>Modbus ON</code> (required for F-series telemetry & auto-detection). Leave all RMU systems OFF — the bridge emulates MODBUS40 (0x20). Verify the autodetected model in Home Assistant after adoption.</li>
 <li><b>Home Assistant:</b> Settings → Devices &amp; Services → ESPHome — the node appears automatically (no API key on factory image). Click Add.</li>
-<li><b>Pick registers (optional):</b> open <code>http://&lt;node&gt;/heatwhisper/registers</code>, check what to expose (17 defaults, max 50), save, reboot.</li>
+<li><b>Adopt over USB before using the picker:</b> flash a personalized adopted build with encrypted API and digest web authentication, then sign in at <code>http://&lt;node&gt;/heatwhisper/registers</code>. Defaults are up to 17 model-supported registers, all sensors in factory/adopted modes (max 50 selected). Save and reboot; writable entities require explicit CONTROL opt-in and another reboot.</li>
 </ol>
 <esp-web-install-button manifest="./manifest.json"></esp-web-install-button>
 <h2>Pico W (no WebSerial — RP2040 not supported by ESP Web Tools)</h2>
 <ol>
 <li>Download <code>heatwhisper_pico_w.uf2</code> from the latest GitHub Release.</li>
 <li>Hold BOOTSEL, plug in USB, drop the <code>.uf2</code> onto the mass-storage drive.</li>
-<li>Join Wi-Fi via fallback AP <code>HeatWhisper</code> + captive portal, then add in HA as above.</li>
+<li>Configure Wi-Fi with USB Improv, add the factory device in Home Assistant, then adopt over USB with a personalized UF2 before using the picker.</li>
 </ol>
 <p>Advanced: Modbus-RTU for a NIBE MODBUS40 accessory needs no recompile — open <code>http://&lt;node&gt;/heatwhisper/registers</code>, pick one of the 15 compiled NIBE F/VVM models under Modbus-RTU setup, Detect &amp; save, reboot. Other JSON maps are reference-only in P0. Troubleshooting: no values → check wiring/A-B swap, then open <code>http://&lt;node&gt;</code> logs; writes ignored below addr 20000 is by design.</p>
 <p>Beta testers: flash from <a href="./beta/">/beta/</a> or download <code>.ota.bin</code> from the latest <code>-beta</code> pre-release.</p>

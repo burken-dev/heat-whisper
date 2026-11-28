@@ -29,10 +29,11 @@ select:
 heatwhisper:
   id: heatwhisper_bridge
   uart_id: heatwhisper_uart
-  # Registers are picked at runtime: open http://<node>/heatwhisper/registers,
-  # check what to expose (max 50), save, reboot. Entity types auto-inferred
-  # (R→sensor, R/W→number, curated switches/selects). Factory defaults =
-  # 17 entities; stored in flash, survives OTA.
+  # Registers are picked at runtime after USB adoption: open
+  # http://<node>/heatwhisper/registers, check what to expose (max 50),
+  # save, reboot. Defaults are up to 17 model-supported registers, all sensors in
+  # factory/adopted modes. Writable entities require explicit CONTROL opt-in,
+  # a saved selection, and reboot. Selections survive OTA.
   # First boot: flash once, wire to pump, done. The pump model is autodetected
   # from its announcement — no model setting needed.
   # Pump menu 5.2 (service menu, hold Back 7s): Modbus ON, all RMU systems OFF.
