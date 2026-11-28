@@ -27,7 +27,7 @@
 ## Review Focus
 
 - **Same address, different model semantics:** F750 `40018` is read-only hot-gas temperature; VVMS320 `40018` is writable degree-minute limiting. Task 1 pins both.
-- **Unknown, late, or changed model:** no inherited writable metadata; entity creation waits at most `60s`, then falls back read-only; a later model change fails closed until reboot. Tasks 2, 3, and 8 test this.
+- **Unknown, late, or changed model:** no inherited writable metadata; unpinned setup immediately creates fallback sensors; a later model change after control entities exist fails closed until reboot. Tasks 2, 3, and 8 test this.
 - **Stale or restarted bus:** no write is accepted from old telemetry and heartbeat does not present old data as current. Tasks 3 and 6 test this.
 - **Existing beta upgrade:** old open devices must fail closed without losing saved selections. Task 4 tests migration.
 - **Secure profile downgrade:** adopted devices must have no public-manifest or unauthenticated network downgrade path. Key holders and physical USB reflash remain trusted administrators. Task 4 separates update paths.
@@ -129,7 +129,7 @@ git commit -m "fix: generate register metadata per model"
 
 **Interfaces:**
 - Consumes: `HW_MODELS`, `HW_MODELS_N`, `HW_FALLBACK_META`, `HW_FALLBACK_META_N` from Task 1.
-- Produces: `bool HeatWhisperComponent::activate_model_(const std::string &model)`, `const HwMeta *HeatWhisperComponent::meta_for(uint16_t addr) const`, `const HwModel *HeatWhisperComponent::active_model() const`, `bool model_known() const`, `bool model_reboot_required() const`; `kModelDetectTimeoutMs = 60000`.
+- Produces: `bool HeatWhisperComponent::activate_model_(const std::string &model)`, `const HwMeta *HeatWhisperComponent::meta_for(uint16_t addr) const`, `const HwModel *HeatWhisperComponent::active_model() const`, `bool model_known() const`, `bool model_reboot_required() const`.
 
 - [ ] **Step 1: Write failing runtime catalog tests**
 
@@ -139,7 +139,7 @@ Add a host-compiled `catalog.h` harness and source contracts asserting:
 - Unknown names select `HW_FALLBACK_META` and return false.
 - `meta_for(40018)` returns different `rw/title/size` for F750 and VVMS320.
 - `create_entities()` and `list_json_()` call member `meta_for`, not a global lookup.
-- With no pinned model, entity creation waits `60s` for an announcement, then uses fallback sensors.
+- With no pinned model, setup immediately uses fallback sensors so preconnected clients can list them.
 - A different announcement after entity creation sets `model_reboot_required`, disables writes, and does not mutate metadata under existing entities.
 
 - [ ] **Step 2: Run tests to verify failure**
@@ -159,8 +159,8 @@ In `heatwhisper.h`:
 In `heatwhisper.cpp`:
 
 - Resolve codegen and NVS model overrides through `activate_model_`.
-- If no model is pinned, delay `create_entities()` for up to `kModelDetectTimeoutMs` while announcements are parsed.
-- On timeout, activate fallback metadata and create read-only default sensors.
+- If no model is pinned, activate fallback metadata and create read-only default sensors immediately during `setup()`.
+- Persist/activate later announcements without rebuilding entities under an already-connected client; adoption/control reboot creates model-specific entities.
 - If a different announcement arrives after entities exist, set `model_reboot_required`, disable writes, and require reboot before rebuilding entities.
 - Use member `meta_for` for entity and picker views.
 

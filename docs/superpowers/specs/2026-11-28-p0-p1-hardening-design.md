@@ -42,7 +42,7 @@ Register metadata must be resolved by **active protocol/model + address**, never
 - A register that is read-only in the active model must never become a writable entity, even if another model uses the same address as R/W.
 - Unknown models use a conservative read-only fallback containing only factory-default sensor addresses; writes and picker mutation are disabled.
 - The default generated firmware catalog contains only the 15 documented NIBE F/VVM models. Other JSON maps remain reference-only so the firmware fits target app partitions.
-- Entity creation waits for a pinned model or a bounded announcement-detection window (`60s`), then falls back to read-only sensors. A model change after entity creation fails closed and requires reboot before writable entities can be rebuilt.
+- Unpinned setup immediately creates conservative read-only fallback sensors so already-connected Home Assistant clients can list them. Model announcements persist/activate metadata; model-specific writable entities are created after the adoption/control reboot. A model change after control entities exist fails closed and requires reboot.
 - Code generation must fail if duplicate addresses within one model disagree on metadata.
 
 ### P0-2 Device-side authorization
