@@ -19,14 +19,23 @@ path. Both profiles keep USB Improv.
 
 The default set contains up to 17 registers, filtered against the active model's
 own map. Missing addresses are skipped. Every default is exposed as a sensor in
-`FACTORY` and `ADOPTED`; unknown models receive only ten read-only fallback
-sensors.
+`FACTORY` and `ADOPTED`. An unpinned setup immediately registers ten conservative
+read-only fallback sensors so already-connected Home Assistant clients can list
+them; there is no delayed entity-registration timer. Model announcements persist
+and activate metadata, while model-specific entities are created on the
+adoption/control reboot.
 
 In `CONTROL`, default control-capable rows still remain sensors unless a saved
 selection explicitly enables them as writable. Register `43005` (degree minutes)
 requires an explicit v2 opt-in; legacy v1 selections are migrated with it
 read-only. Saved rows absent from the active model are skipped and logged, while
 valid selections and their per-row read-only choices survive OTA.
+
+Picker-based mode changes require a known active model. A fresh or unknown
+MODBUS40 install cannot use the picker to bootstrap its model: set
+`protocol: modbus_rtu` and `model` in YAML, then flash the device. After a known
+model is active, the picker can save supported transport changes for the next
+reboot.
 
 ## New ESP32/S3 installation: factory first
 
@@ -132,8 +141,9 @@ model and protocol still match.
 
 ## Enable pump control
 
-Control enablement is an authenticated adopted web action. It supports NIBE
-only (`protocol=0`), requires the known active model, and requires the exact
+Control enablement is an authenticated adopted web action. It supports native
+NIBE (`protocol=0`) and NIBE Modbus-RTU (`protocol=1`), requires the protocol to
+match the active transport and a known active model, and requires the exact
 firmware version shown by the device:
 
 ```bash
@@ -143,6 +153,9 @@ curl --digest -u admin \
   --data-urlencode 'protocol=0' \
   --data-urlencode 'firmware=<exact HeatWhisper version>'
 ```
+
+Use `protocol=1` instead when the active transport is Modbus-RTU. Alarm reset
+remains native-NIBE-only even when Modbus control is enabled.
 
 A successful response is `saved,reboot`. The device persists a model/protocol
 control grant with `pending_reboot=1`; it remains effectively adopted and accepts
@@ -158,14 +171,17 @@ Factory reflash also invalidates it.
 
 ## Alarm, stale bus, and model changes
 
-Alarm reset is an explicit user action in **CONTROL + NIBE only**. It requires a
-healthy bus, writes `1` to register `45171` without deduplication, and is never
-sent automatically at startup. Factory and adopted modes cannot reset alarms.
+Alarm reset is an explicit user action in **CONTROL + native NIBE (protocol 0)
+only**. It requires a healthy bus, writes `1` to register `45171` without
+deduplication, and is never sent automatically at startup. Factory and adopted
+modes cannot reset alarms.
 
-After 120 seconds without a successful NIBE response (30 seconds for Modbus-RTU),
-register telemetry becomes unavailable and writes are blocked until fresh pump
-data returns. Controls retain their last observed value; a requested value is
-not published optimistically as confirmed state.
+Freshness advances only after a decoded NIBE data frame, a successfully decoded
+Modbus read, or a validated Modbus write ACK. Poll slots and model announcements
+do not count. After 120 seconds without fresh NIBE data (30 seconds for
+Modbus-RTU), register telemetry becomes unavailable and writes are blocked until
+fresh pump data returns. Controls retain their last observed value; a requested
+value is not published optimistically as confirmed state.
 
 `HeatWhisper Last Write Status` distinguishes `pending`, `sent`, `accepted`,
 `confirmed`, and `failed`. `CONFIRMED` means a later readback from the same
@@ -173,11 +189,14 @@ register, not proof that the requested raw value was applied. The pump may
 clamp, reject, or revert the write, so the readback can differ. A sent frame or
 Modbus acknowledgement alone is not proof of physical state.
 
-If a different model is announced after entities are created, writes and the
-control grant are revoked immediately. Existing entities keep their frozen
-active-model metadata, and the picker labels those rows with that frozen model
-and shows that reboot is required. Repeated unknown announcements while fallback
-sensors are active do not create a permanent reboot-required state.
+While fallback sensors are active, announcements persist and activate model
+metadata without rebuilding entities; model-specific controls appear on reboot.
+If a different model is announced after model-specific entities have been
+created, writes and the control grant are revoked immediately. Existing entities
+keep their frozen active-model metadata, and the picker labels those rows with
+that frozen model and shows that reboot is required. Repeated unknown
+announcements while fallback sensors are active do not create a permanent
+reboot-required state.
 
 ## Existing beta upgrade
 

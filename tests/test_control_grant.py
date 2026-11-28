@@ -78,7 +78,6 @@ using namespace esphome::heatwhisper;
 
 struct TestHW : HeatWhisperComponent {
   using HeatWhisperComponent::activate_model_;
-  using HeatWhisperComponent::entities_created_;
   using HeatWhisperComponent::modbus_;
   using HeatWhisperComponent::on_frame_;
   using HeatWhisperComponent::on_modbus_frame_;
@@ -172,6 +171,12 @@ static std::vector<uint8_t> announcement(const char *model) {
 
 static void hear_model(TestHW &hw, const char *model) {
   auto f = announcement(model);
+  hw.on_frame_(f.data(), (uint8_t) f.size());
+}
+
+static void hear_data(TestHW &hw) {
+  std::vector<uint8_t> f = {0x5C, 0x00, 0x20, 0x68, 0x04, 0x44, 0x9C, 0x7D, 0x00};
+  f.push_back(nibe::calc_crc_5c(f.data()));
   hw.on_frame_(f.data(), (uint8_t) f.size());
 }
 
@@ -274,6 +279,18 @@ int main() {
 
     reset_all();
     store_grant(valid_grant());
+    TestHW changed_before_reboot;
+    changed_before_reboot.set_security_profile(SecurityProfile::ADOPTED);
+    changed_before_reboot.setup();
+    assert(stored_grant_valid());
+    hear_model(changed_before_reboot, "F1345");
+    assert(changed_before_reboot.active_model()->meta == HW_MODEL_F1345);
+    assert(!stored_grant_valid());
+    assert(changed_before_reboot.security_mode() == SecurityMode::ADOPTED);
+    assert(!changed_before_reboot.model_reboot_required());
+
+    reset_all();
+    store_grant(valid_grant());
     TestHW wrong_model;
     wrong_model.set_security_profile(SecurityProfile::ADOPTED);
     wrong_model.set_model("F1345");
@@ -295,7 +312,7 @@ int main() {
     assert(!stored_grant_valid());
   }
 
-  // 4b. Alarm reset is explicit, CONTROL+NIBE only, and stale-bus aware.
+  // 4b. Alarm reset is explicit, CONTROL+native NIBE only, and stale-bus aware.
   {
     reset_all();
     TestHW factory;
@@ -327,7 +344,7 @@ int main() {
     assert(control.security_mode() == SecurityMode::CONTROL);
     assert(App.buttons.size() == 1);
     assert(!control.request_alarm_reset());  // no fresh pump response yet
-    hear_model(control, "F750");
+    hear_data(control);
     assert(control.request_alarm_reset());
     assert(control.writes_.size() == 1);
     assert(control.writes_.front().addr == 45171 && control.writes_.front().raw == 1);
@@ -371,6 +388,12 @@ int main() {
     assert(App.buttons.empty());
     hear_model(autodetect, "F750");
     assert(autodetect.security_mode() == SecurityMode::CONTROL);
+    assert(App.buttons.empty());  // metadata activated, but model-specific entities wait for reboot
+    TestHW rebooted;
+    rebooted.set_security_profile(SecurityProfile::ADOPTED);
+    rebooted.set_model("F750");
+    rebooted.setup();
+    assert(rebooted.security_mode() == SecurityMode::CONTROL);
     assert(App.buttons.size() == 1);
   }
 
@@ -507,7 +530,7 @@ int main() {
     hw.queue_write(47011, 5);
     assert(hw.writes_.empty());
 
-    hear_model(hw, "F750");
+    hear_data(hw);
     assert(hw.bus_healthy());
     assert(hw.register_write_allowed(47011));
     assert(!hw.register_write_allowed(40004));  // read-only sensor
@@ -540,7 +563,7 @@ int main() {
     f1345.set_security_profile(SecurityProfile::ADOPTED);
     f1345.set_model("F1345");
     f1345.setup();
-    hear_model(f1345, "F1345");
+    hear_data(f1345);
     assert(f1345.register_write_allowed(47011));
     assert(f1345.meta_for(47011)->rw == 1);
 
@@ -608,7 +631,7 @@ int main() {
     rebooted.setup();
     assert(stored_grant().pending_reboot == 0);
     assert(rebooted.security_mode() == SecurityMode::CONTROL);
-    hear_model(rebooted, "F750");
+    hear_data(rebooted);
     assert(rebooted.register_write_allowed(47011));
     rebooted.queue_write(47011, 5);
     assert(rebooted.writes_.size() == 1);
@@ -630,7 +653,7 @@ int main() {
     hw.set_security_profile(SecurityProfile::ADOPTED);
     hw.set_model("F750");
     hw.setup();
-    hear_model(hw, "F750");
+    hear_data(hw);
     hw.queue_write(47011, 5);
     assert(hw.writes_.size() == 1);
 
@@ -642,7 +665,8 @@ int main() {
     assert(hw.writes_.empty());
   }
 
-  // 9. Control enablement is an authenticated adopted-only NIBE action.
+  // 9. Control enablement is an authenticated adopted-only action for the
+  //    active NIBE transport (native protocol 0 or Modbus-RTU protocol 1).
   {
     reset_all();
     TestHW factory;
@@ -671,8 +695,36 @@ int main() {
     modbus.setup();
     TestPicker modbus_picker(&modbus);
     assert(modbus_picker.post("/heatwhisper/control/enable",
+                              {{"model", "F750"}, {"protocol", "0"},
+                               {"firmware", HW_FW_VERSION}}) == 400);
+    assert(modbus_picker.post("/heatwhisper/control/enable",
+                              {{"model", "F750"}, {"protocol", "2"},
+                               {"firmware", HW_FW_VERSION}}) == 400);
+    assert(modbus_picker.post("/heatwhisper/control/enable",
                               {{"model", "F750"}, {"protocol", "1"},
-                               {"firmware", HW_FW_VERSION}}) == 403);
+                               {"firmware", HW_FW_VERSION}}) == 200);
+    assert(modbus_picker.last_body_ == "saved,reboot");
+    ControlGrant modbus_pending = stored_grant();
+    assert(modbus_pending.pending_reboot == 1 && modbus_pending.protocol == 1);
+    assert(std::strcmp(modbus_pending.confirmed_model, "F750") == 0);
+    assert(modbus.security_mode() == SecurityMode::ADOPTED);
+
+    HeatWhisperSelection controls{};
+    controls.version = 2;
+    controls.count = 1;
+    controls.addrs[0] = 47011;
+    store_selection(controls);
+    TestHW modbus_rebooted;
+    modbus_rebooted.set_security_profile(SecurityProfile::ADOPTED);
+    modbus_rebooted.set_protocol_is_modbus(true);
+    modbus_rebooted.set_model("F750");
+    modbus_rebooted.setup();
+    assert(stored_grant().pending_reboot == 0);
+    assert(modbus_rebooted.security_mode() == SecurityMode::CONTROL);
+    assert(App.numbers.size() == 1 && App.numbers.front() == "Heat Offset S1");
+    assert(App.buttons.empty());
+    TestPicker modbus_rebooted_picker(&modbus_rebooted);
+    assert(modbus_rebooted_picker.post("/heatwhisper/reset_alarm", {}) == 403);
 
     reset_all();
     TestHW adopted;
@@ -694,6 +746,9 @@ int main() {
                         {"firmware", HW_FW_VERSION}}) == 400);
     assert(picker.post("/heatwhisper/control/enable",
                        {{"model", "F750"}, {"protocol", "1"},
+                        {"firmware", HW_FW_VERSION}}) == 400);
+    assert(picker.post("/heatwhisper/control/enable",
+                       {{"model", "F750"}, {"protocol", "2"},
                         {"firmware", HW_FW_VERSION}}) == 400);
     assert(picker.post("/heatwhisper/control/enable",
                        {{"model", "F750"}, {"protocol", "0"},
@@ -720,7 +775,7 @@ int main() {
     hw.set_security_profile(SecurityProfile::ADOPTED);
     hw.set_model("F750");
     hw.setup();
-    hear_model(hw, "F750");
+    hear_data(hw);
     hw.queue_write(47011, 5);
     assert(hw.writes_.size() == 1);
     TestPicker picker(&hw);
@@ -743,9 +798,16 @@ int main() {
     assert(factory_picker.post("/heatwhisper/registers/mode", {{"mode", "nibe"}}) == 403);
 
     reset_all();
+    HeatWhisperSelection non_fallback{};
+    non_fallback.version = 2;
+    non_fallback.count = 1;
+    non_fallback.addrs[0] = 47011;
+    store_selection(non_fallback);
     TestHW unknown;
     unknown.set_security_profile(SecurityProfile::ADOPTED);
     unknown.setup();
+    assert(App.sensors.size() == 10);  // saved model-specific rows cannot suppress fallback discovery
+    assert(App.numbers.empty() && App.switches.empty() && App.selects.empty());
     TestPicker unknown_picker(&unknown);
     assert(unknown_picker.post("/heatwhisper/registers/save", {{"addrs", "40004"}}) == 409);
     assert(unknown_picker.post("/heatwhisper/registers/mode", {{"mode", "nibe"}, {"model", "F750"}}) == 409);

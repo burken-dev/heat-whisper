@@ -25,7 +25,7 @@
 <li>Hold BOOTSEL, plug in USB, drop the <code>.uf2</code> onto the mass-storage drive.</li>
 <li>Configure Wi-Fi with USB Improv, add the factory device in Home Assistant, then adopt over USB with a personalized UF2 before using the picker.</li>
 </ol>
-<p>Advanced: Modbus-RTU for a NIBE MODBUS40 accessory needs no recompile — open <code>http://&lt;node&gt;/heatwhisper/registers</code>, pick one of the 15 compiled NIBE F/VVM models under Modbus-RTU setup, Detect &amp; save, reboot. Other JSON maps are reference-only in P0. Troubleshooting: no values → check wiring/A-B swap, then open <code>http://&lt;node&gt;</code> logs; writes ignored below addr 20000 is by design.</p>
+<p>Advanced: picker-based Modbus-RTU mode changes require a known active model. For a fresh or unknown NIBE MODBUS40 install, set <code>protocol</code> and <code>model</code> in YAML and flash. After a known model is active, open <code>http://&lt;node&gt;/heatwhisper/registers</code> to switch supported transports and reboot without recompiling. Other JSON maps are reference-only in P0. Troubleshooting: no values → check wiring/A-B swap, then open <code>http://&lt;node&gt;</code> logs; writes ignored below addr 20000 is by design.</p>
 <p>Beta testers: flash from <a href="./beta/">/beta/</a> or download <code>.ota.bin</code> from the latest <code>-beta</code> pre-release.</p>
 </body>
 </html>

@@ -67,3 +67,16 @@ def test_modbus_model_list_comes_from_compiled_nibe_catalog():
     assert {names[i] for i in indices} == set(names)
     assert "F750" in names and "Lambda_EUL" not in names
     assert "HW_TRANSPORTS_N = 15" in cat
+
+
+def test_unknown_modbus_bootstrap_docs_match_picker_409():
+    with open(os.path.join(REPO, "README.md")) as fh:
+        readme = fh.read()
+    with open(os.path.join(REPO, "index.html")) as fh:
+        index = fh.read()
+    cpp = _read(CPP)
+    assert "Picker-based mode changes require a known active model" in readme
+    assert "set `protocol` and `model` in YAML and flash" in readme
+    assert "require a known active model" in index
+    assert "set <code>protocol</code> and <code>model</code> in YAML and flash" in index
+    assert cpp.count("set protocol and model in YAML and flash") >= 3

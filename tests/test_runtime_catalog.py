@@ -14,7 +14,7 @@ CPP = os.path.join(COMP, "heatwhisper.cpp")
 
 # Minimal ESPHome stubs: just enough surface to compile heatwhisper.cpp on the
 # host. Preferences load nothing / save ok; App.register_* record titles;
-# millis() is harness-controlled for the 60s detection timeout.
+# millis() is harness-controlled for stale-bus and loop timing.
 STUBS = {
     "esphome/core/defines.h": "#pragma once\n#define ESPHOME_F(x) x\n",
     "esphome/core/component.h": """\
@@ -311,7 +311,6 @@ struct TestHW : HeatWhisperComponent {
   using HeatWhisperComponent::activate_model_;
   using HeatWhisperComponent::on_frame_;
   using HeatWhisperComponent::writes_;
-  using HeatWhisperComponent::entities_created_;
 };
 
 struct TestPicker {
@@ -382,26 +381,24 @@ int main() {
     assert(v != nullptr && v->rw == 0 && v->size == HW_S16);
     assert(strcmp(HW_STRINGS[v->title_idx], "EB100-EP15-BT3 Return temp") == 0);
   }
-  // 4. No pinned model: setup creates nothing; loop waits the full 60s, then
-  //    builds read-only fallback sensors.
+  // 4. No pinned model: setup immediately registers read-only fallback
+  //    sensors, and loop never performs delayed entity registration.
   {
     reset_app();
     TestHW hw;
     stub_millis = 1000;
     hw.setup();
-    assert(!hw.entities_created_);
-    assert(entity_count() == 0);
-    stub_millis = 1000 + kModelDetectTimeoutMs - 1;
-    hw.loop();
-    assert(!hw.entities_created_);
-    stub_millis = 1000 + kModelDetectTimeoutMs;
-    hw.loop();
-    assert(hw.entities_created_);
     assert(!hw.model_known());
+    assert(entity_count() == 10);
     assert(App.sensors.size() == 10);
     assert(App.numbers.empty() && App.switches.empty() && App.selects.empty());
+    stub_millis = 121000;
+    hw.loop();
+    assert(entity_count() == 10);
+    assert(App.sensors.size() == 10);
   }
-  // 5. Announcement before the timeout creates model entities immediately.
+  // 5. A known announcement activates/persists metadata but leaves the
+  //    conservative entities in place until an adoption/control reboot.
   {
     reset_app();
     TestHW hw;
@@ -409,10 +406,10 @@ int main() {
     hw.setup();
     auto f = announcement("F750");
     hw.on_frame_(f.data(), (uint8_t) f.size());
-    assert(hw.entities_created_);
     assert(hw.model_known());
     assert(hw.active_model()->meta == HW_MODEL_F750);
-    assert(entity_count() == HW_DEFAULTS_N);
+    assert(entity_count() == 10);
+    assert(App.sensors.size() == 10);
     assert(App.numbers.empty() && App.switches.empty() && App.selects.empty());
     assert(!hw.model_reboot_required());
   }
@@ -447,7 +444,8 @@ int main() {
     TestHW hw;
     hw.set_model("F750");
     hw.setup();
-    assert(hw.entities_created_ && hw.model_known());
+    assert(hw.model_known());
+    assert(entity_count() == HW_DEFAULTS_N);
     const HwMeta *before = hw.meta_for(40018);
     size_t n_before = entity_count();
     assert(hw.writes_.empty());  // Task 3 authorization gate drops the factory startup reset
@@ -480,22 +478,38 @@ int main() {
     assert(!hw.model_reboot_required());
     assert(hw.model_known());
   }
-  // 8. Unknown announcement while waiting: fallback sensors, still not known.
+  // 8. Unknown announcements keep fallback sensors and never require a rebuild.
   {
     reset_app();
     TestHW hw;
     hw.setup();
     auto f = announcement("TotallyUnknown");
     hw.on_frame_(f.data(), (uint8_t) f.size());
-    assert(hw.entities_created_);
     assert(!hw.model_known());
     assert(App.sensors.size() == 10);
     assert(App.numbers.empty());
     auto again = announcement("AnotherUnknown");
     hw.on_frame_(again.data(), (uint8_t) again.size());
-    assert(!hw.model_reboot_required());  // fallback entities still match unknown models
+    assert(!hw.model_reboot_required());
     assert(hw.active_model() == nullptr);
     assert(App.sensors.size() == 10);
+  }
+  // 8b. Before the model-specific reboot, later known announcements update
+  //     active metadata without rebuilding the fallback entities.
+  {
+    reset_app();
+    TestHW hw;
+    hw.setup();
+    auto first = announcement("F750");
+    hw.on_frame_(first.data(), (uint8_t) first.size());
+    assert(hw.active_model()->meta == HW_MODEL_F750);
+    auto second = announcement("F1345");
+    hw.on_frame_(second.data(), (uint8_t) second.size());
+    assert(hw.model_known());
+    assert(hw.active_model()->meta == HW_MODEL_F1345);
+    assert(!hw.model_reboot_required());
+    assert(entity_count() == 10);
+    assert(App.numbers.empty() && App.switches.empty() && App.selects.empty());
   }
   // 9. Picker JSON follows the active model (member meta_for, not globals).
   {
@@ -585,8 +599,11 @@ def test_setup_activates_pinned_model():
     assert "activate_model_(model_)" in body
 
 
-def test_detect_timeout_constant():
-    assert "kModelDetectTimeoutMs = 60000" in _read(HDR)
+def test_no_delayed_entity_registration_path():
+    blob = _read(HDR) + _read(CPP)
+    assert "kModelDetectTimeoutMs" not in blob
+    assert "detect_start_" not in blob
+    assert "entities_created_" not in blob
 
 
 def test_queue_write_gates_on_reboot_required():

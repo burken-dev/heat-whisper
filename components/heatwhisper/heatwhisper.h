@@ -92,9 +92,6 @@ static_assert(sizeof(HeatWhisperMode{}) == 32, "HeatWhisperMode layout");
 
 // NIBE-bus slave address: we emulate a MODBUS40 accessory (fixed 0x20).
 static constexpr uint8_t kModbus40Addr = 0x20;
-// No pinned model: wait this long for a 0x6D announcement before creating
-// read-only fallback sensors (loop() enforces; announcements cut it short).
-static constexpr uint32_t kModelDetectTimeoutMs = 60000;
 static constexpr uint32_t kNibeStaleMs = 120000;
 static constexpr uint32_t kModbusStaleMs = 30000;
 static_assert(kMaxSelectionSlots == HW_MAX_SELECTION, "selection slots match catalog cap");
@@ -208,8 +205,7 @@ class HeatWhisperComponent : public esphome::Component, public esphome::uart::UA
   SecurityProfile security_profile_{SecurityProfile::FACTORY};
   mutable ControlGrant grant_{};
   mutable bool grant_present_{false};  // const security_mode() clears invalid grants lazily
-  bool entities_created_{false};
-  uint32_t detect_start_{0};
+  bool fallback_entities_{false};  // announcements update metadata until the model-specific reboot
   std::deque<uint8_t> rx_;
   std::deque<uint8_t> mrx_;
   WriteQueue writes_;

@@ -110,7 +110,7 @@ Using another NIBE model (`F1145`, `F1245`, `F1345`, `VVM`, etc.)? Check the MOD
 
 ### 3. Add it to Home Assistant
 
-Settings → Devices & Services → ESPHome — the node appears automatically (no API key on the factory image). Click Add. Factory devices are always read-only; adopted devices expose telemetry only until a control grant is explicitly enabled and the device is rebooted. The pump model is autodetected from its announcement (`Heat Pump Model` sensor, empty until first heard) — no model setting or Modbus vs NIBE choice is needed for NIBE pumps.
+Settings → Devices & Services → ESPHome — the node appears automatically (no API key on the factory image). Click Add. Factory devices are always read-only; adopted devices expose telemetry only until a control grant is explicitly enabled and the device is rebooted. Unpinned setups immediately register ten conservative read-only fallback sensors so already-connected clients can list them. The pump model is then autodetected from its announcement (`Heat Pump Model` sensor, empty until first heard); announcements activate metadata, while model-specific entities are applied on the adoption/control reboot. No model setting or Modbus vs NIBE choice is needed for NIBE pumps.
 
 **Caveat:** Don't get greedy with settings and changing them to new values too often! Think hours instead of minutes when creating your logic to not wear out the EEPROM in the Nibe. (Repeated identical writes are automatically deduplicated in firmware.)
 
@@ -124,7 +124,7 @@ Defaults contain up to 17 model-supported registers, but every default is a sens
 
 Registers are categorized into four safety tiers (`Read-only`, `Control`, `Installer`, and `High Risk`). `Installer` and `High Risk` registers are hidden behind an opt-in checkbox by default (unless already enabled or matched by an exact 4–5 digit register search), and enabling any writable `Installer`, `High Risk`, or unclamped (`No range`) register shows one summary confirmation on Save. Any `R/W` register can also be toggled to **Read-only (sensor)** in the adopted picker so you can monitor it in Home Assistant without exposing write controls; registers missing catalog `min`/`max` bounds default to Read-only and fall back to integer type bounds if explicitly made writable.
 
-The page also holds the other runtime settings (all saved to flash, reboot to apply): NIBE model pin / Autodetect, Modbus-RTU setup (see below), and `Reset pump alarm`. Alarm reset is explicit, writes `1` to `45171` without deduplication, and is available in **CONTROL + NIBE only** with a healthy bus. Startup never resets alarms automatically.
+The page also holds the other runtime settings (all saved to flash, reboot to apply): NIBE model pin / Autodetect, Modbus-RTU setup (see below), and `Reset pump alarm`. Alarm reset is explicit, writes `1` to `45171` without deduplication, and is available in **CONTROL + native NIBE (protocol 0) only** with a healthy bus. Startup never resets alarms automatically.
 
 After adoption, sensors appear immediately; writable registers appear as numbers/switches/selects only after CONTROL is enabled, explicitly selected, and applied by reboot.
 
@@ -176,7 +176,7 @@ Created at first boot (**up to 17 registers** supported by the active model, all
 | `HeatWhisper version` | `sensor.heatwhisper_heatwhisper_version` | diagnostic `text_sensor` | Firmware release tag (or `"dev"` for local builds) |
 | `Log Level` | `select.heatwhisper_log_level` | config `select` | Runtime ESPHome log level |
 | `Restart HeatWhisper` | `button.heatwhisper_restart_heatwhisper` | config `button` | Adopted only; reboots the bridge |
-| `Reset Heat Pump Alarm` | `button.heatwhisper_reset_heat_pump_alarm` | config `button` | **CONTROL + NIBE only**, healthy bus required; writes `1` to `45171` without deduplication. Never sent automatically at startup. |
+| `Reset Heat Pump Alarm` | `button.heatwhisper_reset_heat_pump_alarm` | config `button` | **CONTROL + native NIBE (protocol 0) only**, healthy bus required; writes `1` to `45171` without deduplication. Never sent automatically at startup. |
 | `Firmware Update` | `update.heatwhisper_firmware_update` | `update` | Factory ESP32/S3 only: manual public HTTPS manifest. Adopted ESP32/S3 uses encrypted native OTA with no public update entity; Pico W uses manual `.uf2`. |
 
 Smart-control recipe (only after adopted CONTROL is enabled and these rows are explicitly saved as writable): cheap/solar surplus → raise `47011` (`+2`…`+3`) and set `47041` = `Luxury`, ensure `47371`/`47370` = ON; expensive → lower `47011`, set `47041` = `Eco`, set `47370` = OFF. Prefer `number.heatwhisper_heat_offset_s1` (`47011`) over raw `43005` writes; `43005` stays a sensor unless explicitly opted in.
@@ -197,13 +197,13 @@ MQTT (off by default — uncomment block at bottom of `packages/base.yaml`): eac
 
 ## Bus health and write status
 
-`HeatWhisper Bus Healthy`, `HeatWhisper Bus Age Seconds`, `HeatWhisper Last Write Register`, and `HeatWhisper Last Write Status` are diagnostic entities. After 120 seconds without a successful NIBE response (30 seconds for Modbus-RTU), telemetry becomes unavailable and all writes are blocked until fresh pump data returns. Controls keep their last observed value; issuing a command does not publish an optimistic value as confirmed state.
+`HeatWhisper Bus Healthy`, `HeatWhisper Bus Age Seconds`, `HeatWhisper Last Write Register`, and `HeatWhisper Last Write Status` are diagnostic entities. Freshness advances only after a decoded NIBE data frame, a successfully decoded Modbus read, or a validated Modbus write ACK; MODBUS40 poll slots and model announcements do not count. After 120 seconds without fresh NIBE data (30 seconds for Modbus-RTU), telemetry becomes unavailable and all writes are blocked until fresh pump data returns. Controls keep their last observed value; issuing a command does not publish an optimistic value as confirmed state.
 
 Write status progresses through `pending`, `sent`, `accepted` (protocol acknowledgement where available), `confirmed`, or `failed`. `CONFIRMED` means a later readback arrived from the same register. It is not proof that the requested raw value was applied: the pump may clamp, reject, or revert a value, and the readback may differ. A sent frame or Modbus acknowledgement alone is not physical-state confirmation.
 
 ## Modbus-RTU (advanced: NIBE MODBUS40)
 
-Default is NIBE slave with autodetect — most users stop here. For a MODBUS40 accessory, open `http://<node>/heatwhisper/registers`, pick one of the 15 compiled NIBE models under Modbus-RTU setup, Detect & save, reboot. No recompile; the section is emphasized while no NIBE model is heard. YAML alternative (recompile):
+Default is NIBE slave with autodetect — most users stop here. Picker-based mode changes require a known active model. For a fresh or unknown MODBUS40 install, set `protocol` and `model` in YAML and flash; the picker cannot bootstrap an unknown model. Once a known model is active, the picker can switch between supported NIBE and Modbus-RTU transports and reboot without recompiling:
 
 ```yaml
 heatwhisper:
@@ -238,8 +238,8 @@ CI (`.github/workflows/build.yml`): pytest → `esphome config` + `compile` all 
 
 - No values? Check wiring (try swapping A/B), check logs / `web_server` :80 (switch Log Level to DEBUG), confirm the pump port is enabled.
 - Writes ignored for addr < 20000: dropped by design, never sent.
-- `Heat Pump Model` empty: pump hasn't sent its announcement yet — wait a minute. Unknown models expose only the ten read-only fallback sensors.
-- Picker says reboot required: a different model was announced after entities were created. Existing entities and picker rows stay on the frozen active model; reboot to rebuild for the newly announced model.
+- `Heat Pump Model` empty: no known pump announcement has arrived yet. The ten read-only fallback sensors are already available; unknown models remain read-only.
+- Picker says reboot required: a different model was announced after model-specific entities were created. Existing entities and picker rows stay on the frozen active model; reboot to rebuild for the newly announced model. Fallback-only setups activate announcement metadata without rebuilding and apply model-specific entities on reboot.
 - Write rejected: confirm adopted CONTROL is enabled after reboot, the row was explicitly saved as writable, the active model permits it, and `HeatWhisper Bus Healthy` is true.
 - Wi-Fi wrong? Re-run Improv over USB. Factory firmware has no fallback AP or captive portal.
 

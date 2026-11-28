@@ -172,6 +172,19 @@ static void hear_model(TestHW &hw, const char *model) {
   hw.on_frame_(f.data(), (uint8_t) f.size());
 }
 
+static std::vector<uint8_t> data_frame(uint16_t addr, uint16_t raw) {
+  std::vector<uint8_t> f = {0x5C, 0x00, 0x20, 0x68, 0x04,
+                            (uint8_t) addr, (uint8_t) (addr >> 8),
+                            (uint8_t) raw, (uint8_t) (raw >> 8)};
+  f.push_back(nibe::calc_crc_5c(f.data()));
+  return f;
+}
+
+static void hear_data(TestHW &hw) {
+  auto f = data_frame(40004, 125);
+  hw.on_frame_(f.data(), (uint8_t) f.size());
+}
+
 static sensor::Sensor *sensor_for(TestHW &hw, uint16_t addr) {
   for (auto *sensor : hw.sensors_)
     if (sensor->get_register() == addr) return sensor;
@@ -213,7 +226,7 @@ int main() {
     assert(stub_warning_count == 0);  // cold bus is not a fresh-to-stale transition
 
     stub_millis = 1000;
-    hear_model(hw, "F750");
+    hear_data(hw);
     assert(hw.bus_healthy());
     assert(hw.bus_age_ms() == 0);
     auto *outdoor = sensor_for(hw, 40004);
@@ -238,7 +251,7 @@ int main() {
     assert(stub_warning_count == 1);
 
     stub_millis = 130001;
-    hear_model(hw, "F750");
+    hear_data(hw);
     hw.on_value(40004, 13.5f);
     assert(hw.bus_healthy());
     assert(hw.bus_age_ms() == 0);
@@ -250,6 +263,35 @@ int main() {
     assert(!hw.bus_healthy());
     assert(std::isnan(outdoor->state));
     assert(stub_warning_count == 1);
+  }
+
+  // NIBE poll slots and model announcements are not pump data. Only a frame
+  // carrying at least one valid active-model value refreshes freshness.
+  {
+    reset_all();
+    TestHW hw;
+    hw.set_model("F750");
+    hw.setup();
+    stub_millis = 1000;
+    hear_model(hw, "F750");
+    assert(!hw.bus_healthy());
+
+    for (uint8_t cmd : {0x69, 0x6B}) {
+      std::vector<uint8_t> poll = {0x5C, 0x00, 0x20, cmd, 0x00, 0x00};
+      poll.back() = nibe::calc_crc_5c(poll.data());
+      hw.on_frame_(poll.data(), (uint8_t) poll.size());
+      assert(hw.modbus40_seen());
+      assert(!hw.bus_healthy());
+    }
+
+    hear_data(hw);
+    assert(hw.bus_healthy());
+    assert(hw.bus_age_ms() == 0);
+
+    stub_millis = 2000;
+    auto unknown = data_frame(49999, 1);
+    hw.on_frame_(unknown.data(), (uint8_t) unknown.size());
+    assert(hw.bus_age_ms() == 1000);
   }
 
   // Modbus: a CRC-valid response refreshes health; a corrupt one does not;
@@ -294,6 +336,42 @@ int main() {
     assert(stub_warning_count == 1);
   }
 
+  // CRC-valid but semantically invalid read values and write ACKs do not
+  // refresh freshness or complete a queued write.
+  {
+    reset_all();
+    TestHW hw;
+    enable_control(hw, 1);
+    stub_millis = 1000;
+    hw.poll_one_();
+    std::vector<uint8_t> invalid_read = {1, 3, 2, 0x13, 0x89, 0, 0};  // 5001 > 40004 max 500
+    append_crc(invalid_read);
+    hw.on_modbus_frame_(invalid_read.data(), invalid_read.size());
+    assert(!hw.bus_healthy());
+    assert(std::isnan(sensor_for(hw, 40004)->state));
+
+    hw.poll_one_();
+    std::vector<uint8_t> valid_read = {1, 3, 2, 0, 0, 0, 0};
+    append_crc(valid_read);
+    hw.on_modbus_frame_(valid_read.data(), valid_read.size());
+    assert(hw.bus_healthy());
+
+    stub_millis = 20000;
+    hw.queue_write(47011, 5);
+    assert(hw.writes_.size() == 1);
+    hw.poll_one_();
+    std::vector<uint8_t> invalid_ack(stub_tx_bytes.begin(), stub_tx_bytes.begin() + 6);
+    invalid_ack.resize(8);
+    invalid_ack[5] = 2;  // FC16 ACK quantity must echo the requested one register
+    append_crc(invalid_ack);
+    hw.on_modbus_frame_(invalid_ack.data(), invalid_ack.size());
+    assert(hw.writes_.size() == 1);
+    assert(hw.bus_age_ms() == 19000);
+
+    stub_millis = 31000;
+    assert(!hw.bus_healthy());
+  }
+
   // A queued Modbus write must be reauthorized at transmit time. At the
   // exact stale boundary poll_one_ must send no frame and drop the write.
   {
@@ -324,7 +402,7 @@ int main() {
     TestHW hw;
     enable_control(hw, 0);
     stub_millis = 1000;
-    hear_model(hw, "F750");
+    hear_data(hw);
     hw.queue_write(47011, 5);
     assert(hw.writes_.size() == 1);
     hw.grant_.pending_reboot = 1;  // authorization changed after enqueue
