@@ -3,17 +3,19 @@ import os, json, logging, subprocess, esphome.codegen as cg
 import esphome.config_validation as cv
 import esphome.final_validate as fv
 from esphome import pins
-from esphome.components import uart, web_server_base
+from esphome.components import sensor, text_sensor, uart, web_server_base
 from .registers import (CATALOG_MODELS, NIBE_STABLE_MODELS, generate_catalog_header,
                          MAX_SELECTION, canon_unit, device_class_for_unit)
 _LOGGER = logging.getLogger(__name__)
 CODEOWNERS = ["@andreas"]
-AUTO_LOAD = ["sensor", "number", "switch", "select", "button", "web_server_base"]  # runtime entities; no YAML platforms required
+AUTO_LOAD = ["sensor", "text_sensor", "number", "switch", "select", "button", "web_server_base"]  # runtime entities; no YAML platforms required
 heatwhisper_ns = cg.esphome_ns.namespace("heatwhisper")
 HeatWhisper = heatwhisper_ns.class_("HeatWhisperComponent", cg.Component, uart.UARTDevice)
 HeatWhisperPickerHandler = heatwhisper_ns.class_("HeatWhisperPickerHandler", cg.Component)
 CONF_EXTRA_POLL = "extra_poll"
 CONF_PICKER_ID = "picker_id"
+CONF_LAST_WRITE_REGISTER_ID = "last_write_register_id"
+CONF_LAST_WRITE_STATUS_ID = "last_write_status_id"
 CONF_WEB_SERVER_BASE_ID = web_server_base.CONF_WEB_SERVER_BASE_ID  # attr, not submodule import (see tests/conftest.py stubs)
 def resolve_fw_version():
     # ponytail: git tag is the single source of truth; never hand-bump.
@@ -57,6 +59,8 @@ CONFIG_SCHEMA = cv.All(
         cv.Optional("modbus_address", default=1): cv.int_range(min=1, max=247),
         cv.Optional(CONF_EXTRA_POLL, default=[]): cv.ensure_list(cv.int_),
         cv.Optional("flow_control_pin"): pins.gpio_output_pin_schema,
+        cv.Optional(CONF_LAST_WRITE_REGISTER_ID): cv.use_id(sensor.Sensor),
+        cv.Optional(CONF_LAST_WRITE_STATUS_ID): cv.use_id(text_sensor.TextSensor),
         cv.GenerateID(CONF_PICKER_ID): cv.declare_id(HeatWhisperPickerHandler),
         cv.GenerateID(CONF_WEB_SERVER_BASE_ID): cv.use_id(web_server_base.WebServerBase),
     }).extend(uart.UART_DEVICE_SCHEMA),  # provides uart_id (register_uart_device needs it)
@@ -152,6 +156,12 @@ async def to_code(config):
     if "flow_control_pin" in config:
         pin = await cg.gpio_pin_expression(config["flow_control_pin"])
         cg.add(var.set_flow_control_pin(pin))
+    if CONF_LAST_WRITE_REGISTER_ID in config:
+        lw_reg = await cg.get_variable(config[CONF_LAST_WRITE_REGISTER_ID])
+        cg.add(var.set_last_write_register_sensor(lw_reg))
+    if CONF_LAST_WRITE_STATUS_ID in config:
+        lw_status = await cg.get_variable(config[CONF_LAST_WRITE_STATUS_ID])
+        cg.add(var.set_last_write_status_sensor(lw_status))
     cg.add(var.set_poll_registers(config[CONF_EXTRA_POLL]))
     base = await cg.get_variable(config[CONF_WEB_SERVER_BASE_ID])
     picker = cg.new_Pvariable(config[CONF_PICKER_ID], base, var)

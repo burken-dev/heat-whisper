@@ -129,13 +129,30 @@ class Sensor {
  public:
   virtual ~Sensor() = default;
   float state{NAN};
-  void publish_state(float value) { state = value; }
+  int publish_count{0};
+  void publish_state(float value) { state = value; publish_count++; }
   void internal_send_state_to_frontend(float value) { state = value; }
   void set_accuracy_decimals(uint8_t) {}
   void set_state_class(StateClass) {}
   void set_filters(std::vector<Filter *>) {}
 };
 }  // namespace sensor
+}  // namespace esphome
+""",
+    "esphome/components/text_sensor/text_sensor.h": """\
+#pragma once
+#include <string>
+namespace esphome {
+namespace text_sensor {
+class TextSensor {
+ public:
+  virtual ~TextSensor() = default;
+  std::string state;
+  int publish_count{0};
+  void publish_state(const std::string &value) { state = value; publish_count++; }
+  void publish_state(const char *value) { state = value ? value : ""; publish_count++; }
+};
+}  // namespace text_sensor
 }  // namespace esphome
 """,
     "esphome/components/sensor/filter.h": """\

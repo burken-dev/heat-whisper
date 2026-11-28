@@ -35,6 +35,8 @@ button:
 heatwhisper:
   id: heatwhisper_bridge
   uart_id: heatwhisper_uart
+  last_write_register_id: heatwhisper_last_write_register
+  last_write_status_id: heatwhisper_last_write_status
   # Registers are picked at runtime after Home Assistant claims the device
   # (provisions API encryption): turn ON "Unlock Register Picker" in HA, open
   # http://<node>/heatwhisper/registers, enable control or check registers
@@ -74,7 +76,7 @@ sensor:
     name: "HeatWhisper Last Write Register"
     id: heatwhisper_last_write_register
     lambda: 'return id(heatwhisper_bridge).last_write_addr();'
-    update_interval: 1s
+    update_interval: never
     entity_category: diagnostic
 
 interval:
@@ -106,7 +108,7 @@ text_sensor:
     name: "HeatWhisper Last Write Status"
     id: heatwhisper_last_write_status
     lambda: 'return id(heatwhisper_bridge).write_status_text();'
-    update_interval: 1s
+    update_interval: never
     entity_category: diagnostic
 
 # MQTT opt-in (OFF by default). Add a broker block and each entity
