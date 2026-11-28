@@ -15,8 +15,27 @@ namespace heatwhisper {
 static float scale(int32_t raw, int16_t f) { return f ? (float) raw / f : (float) raw; }
 static const uint32_t HW_SEL_TYPE = 0x6E696273UL;     // v1 legacy (108B): read fallback for OTA migration
 static const uint32_t HW_SEL_V2_TYPE = 0x6E696274UL;  // v2 (116B): includes per-slot ro_mask
-static const HwMeta *meta_for(uint16_t addr);
-static const HwHint *hint_for(uint16_t addr);
+// Active-model selection: known names pin that model's sorted array; anything
+// else (unknown/empty) falls back to read-only HW_FALLBACK_META.
+bool HeatWhisperComponent::activate_model_(const std::string &model) {
+  for (uint8_t i = 0; i < HW_MODELS_N; i++) {
+    if (model == HW_MODELS[i].name) {
+      active_model_ = &HW_MODELS[i];
+      model_known_ = true;
+      return true;
+    }
+  }
+  active_model_ = nullptr;
+  model_known_ = false;
+  return false;
+}
+const HwMeta *HeatWhisperComponent::meta_for(uint16_t addr) const {
+  const HwMeta *rows = active_model_ != nullptr ? active_model_->meta : HW_FALLBACK_META;
+  uint16_t n = active_model_ != nullptr ? active_model_->meta_n : HW_FALLBACK_META_N;
+  auto it = std::lower_bound(rows, rows + n, addr,
+                             [](const HwMeta &m, uint16_t a) { return m.addr < a; });
+  return (it != rows + n && it->addr == addr) ? it : nullptr;
+}
 bool HeatWhisperComponent::load_selection(HeatWhisperSelection *out) {
   if (out == nullptr) return false;
   ESPPreferenceObject pref = global_preferences->make_preference<HeatWhisperSelection>(HW_SEL_V2_TYPE, true);
@@ -24,11 +43,10 @@ bool HeatWhisperComponent::load_selection(HeatWhisperSelection *out) {
   HeatWhisperSelectionV1 v1{};
   ESPPreferenceObject v1_pref = global_preferences->make_preference<HeatWhisperSelectionV1>(HW_SEL_TYPE, true);
   if (v1_pref.load(&v1) && v1.version == 1 && v1.count <= HW_MAX_SELECTION) {
-    safety::migrate_v1_to_v2(v1, out, [](uint16_t addr) {
-      const HwMeta *m = meta_for(addr);
+    safety::migrate_v1_to_v2(v1, out, [this](uint16_t addr) {
+      const HwMeta *m = this->meta_for(addr);
       if (m == nullptr) return false;
-      const HwHint *h = hint_for(addr);
-      return safety::is_unclamped(addr, m->rw, m->min, m->max, h != nullptr ? (int8_t) h->kind : -1);
+      return safety::is_unclamped(addr, m->rw, m->min, m->max, m->hint_kind);
     });
     return true;
   }
@@ -110,22 +128,7 @@ static const char *base_name_for(uint16_t addr) {
   return (it != HW_FACTORY_NAMES + n && it->addr == addr) ? it->name : nullptr;
 }
 // Codegen-baked entity string indices (dc | uom<<8 packs into App.register_*
-// entity_fields); all zeros = unitless, identical to the old behavior.
-static const HwStr *hw_str_for(uint16_t addr) {
-  auto it = std::lower_bound(HW_STRS, HW_STRS + HW_STRS_N, addr,
-                             [](const HwStr &m, uint16_t a) { return m.addr < a; });
-  return (it != HW_STRS + HW_STRS_N && it->addr == addr) ? it : nullptr;
-}
-static const HwMeta *meta_for(uint16_t addr) {
-  auto it = std::lower_bound(HW_META, HW_META + HW_META_N, addr,
-                             [](const HwMeta &m, uint16_t a) { return m.addr < a; });
-  return (it != HW_META + HW_META_N && it->addr == addr) ? it : nullptr;
-}
-static const HwHint *hint_for(uint16_t addr) {
-  auto it = std::lower_bound(HW_HINTS, HW_HINTS + HW_HINTS_N, addr,
-                             [](const HwHint &m, uint16_t a) { return m.addr < a; });
-  return (it != HW_HINTS + HW_HINTS_N && it->addr == addr) ? it : nullptr;
-}
+// entity_fields) now live per-row in HwMeta; all zeros = unitless.
 // Parse hint opts "raw:label;raw:label" (labels carry \" and \\ escapes from _esc).
 static void parse_opts(const char *opts, std::vector<int32_t> *raws, std::vector<std::string> *labels) {
   for (const char *p = opts; *p;) {
@@ -143,7 +146,7 @@ static void parse_opts(const char *opts, std::vector<int32_t> *raws, std::vector
   }
 }
 void HeatWhisperComponent::create_entities() {
-  static const uint16_t TITLES_N = sizeof(HW_TITLES) / sizeof(HwTitle);  // no HW_TITLES_N in catalog.h
+  entities_created_ = true;
   uint16_t n = 0;
   HeatWhisperSelection sel{};
   if (load_selection(&sel)) {
@@ -159,9 +162,7 @@ void HeatWhisperComponent::create_entities() {
     const HwMeta *meta = meta_for(addr);
     if (meta == nullptr) { ESP_LOGW("heatwhisper", "Skipping unknown register %u (map updated after save?)", addr); continue; }
     const char *title = base_name_for(addr);  // post-Task-5 name authority; catalog title otherwise
-    if (title == nullptr)
-      for (uint16_t t = 0; t < TITLES_N; t++)
-        if (HW_TITLES[t].addr == addr) { title = HW_TITLES[t].title; break; }
+    if (title == nullptr) title = meta->title;
     if (title == nullptr) { ESP_LOGW("heatwhisper", "Skipping register %u without catalog title", addr); continue; }
     // ponytail: canonical hash codegen passes to App.register_* (helpers.h),
     // not a hand mirror of object_id_for.
@@ -170,20 +171,15 @@ void HeatWhisperComponent::create_entities() {
     for (uint32_t h : used_hashes)
       if (h == hash) { dupe = true; break; }
     if (dupe) { ESP_LOGW("heatwhisper", "Skipping register %u with duplicate object id", addr); continue; }
-    const HwHint *hint = hint_for(addr);
-    int8_t hkind = (hint != nullptr) ? (int8_t) hint->kind : -1;
+    int8_t hkind = meta->hint_kind;
     uint8_t kind = safety::resolve_kind(addr, meta->rw, hkind, sel.is_ro(i));
     if (addr < 20000 && kind != 0) kind = 0;  // 1xxxx range: queue_write drops writes, offer read-only
     if (kind == 0) {
       auto *sen = new HeatWhisperSensor();
       sen->set_register(addr);
       sen->set_accuracy_decimals(meta->factor >= 100 ? 2 : meta->factor >= 10 ? 1 : 0);
-      const HwStr *str = hw_str_for(addr);
-      uint32_t fields = 0;
-      if (str != nullptr) {
-        fields = (uint32_t) str->dc | ((uint32_t) str->uom << 8);
-        if (str->sc) sen->set_state_class((esphome::sensor::StateClass) str->sc);
-      }
+      uint32_t fields = (uint32_t) meta->dc | ((uint32_t) meta->uom << 8);
+      if (meta->sc) sen->set_state_class((esphome::sensor::StateClass) meta->sc);
       // ponytail: mirrors codegen for `delta: 0.1 / throttle: 60s / heartbeat: 5min`
       // (sensor/__init__.py: delta_filter_to_code etc.; USE_SENSOR_FILTER via cg.add_define in __init__.py)
       sen->set_filters({
@@ -207,8 +203,7 @@ void HeatWhisperComponent::create_entities() {
       num->traits.set_min_value((float) lo / f);
       num->traits.set_max_value((float) hi / f);
       num->traits.set_step(1.0f / f);  // one raw LSB; no step info in catalog
-      const HwStr *nstr = hw_str_for(addr);
-      uint32_t nfields = nstr ? ((uint32_t) nstr->dc | ((uint32_t) nstr->uom << 8)) : 0;
+      uint32_t nfields = (uint32_t) meta->dc | ((uint32_t) meta->uom << 8);
       App.register_number(num, title, hash, nfields);
       add_number(num);
     } else if (kind == 2) {
@@ -217,10 +212,10 @@ void HeatWhisperComponent::create_entities() {
       sw->set_register(addr);
       App.register_switch(sw, title, hash, 0);
       add_switch(sw);
-    } else if (kind == 3 && hint != nullptr) {
+    } else if (kind == 3) {
       std::vector<int32_t> raws;
       std::vector<std::string> labels;
-      parse_opts(hint->opts, &raws, &labels);
+      parse_opts(meta->hint_opts, &raws, &labels);
       if (labels.empty()) { ESP_LOGW("heatwhisper", "Skipping select %u with no options", addr); continue; }
       auto *sel = new HeatWhisperSelect();
       sel->set_parent(this);
@@ -242,7 +237,12 @@ void HeatWhisperComponent::setup() {
     flow_pin_->digital_write(false);
   }
   apply_runtime_mode_();
-  create_entities();
+  if (!model_.empty()) activate_model_(model_);  // codegen pin or NVS override
+  if (model_known_) {
+    create_entities();
+  } else {
+    detect_start_ = millis();  // unpinned: loop() creates fallback sensors after the timeout
+  }
   if (!modbus_) {
     queue_write(45171, 1, false);  // Reset startup alarm (matches NibePi sendQueue)
   }
@@ -268,6 +268,11 @@ void HeatWhisperComponent::tx_(const uint8_t *d, size_t len) {
   ESP_LOGD("wire", "TX: %s", hw_hex(d, len).c_str());
 }
 void HeatWhisperComponent::loop() {
+  if (!entities_created_ && millis() - detect_start_ >= kModelDetectTimeoutMs) {
+    ESP_LOGW("heatwhisper", "No model announcement after %u ms; creating read-only fallback sensors",
+             (unsigned) kModelDetectTimeoutMs);
+    create_entities();  // active_model_ null -> HW_FALLBACK_META, all rows read-only
+  }
   if (!modbus_) {
   uint8_t b;
   while (available()) { read_byte(&b); rx_.push_back(b); }
@@ -524,8 +529,23 @@ void HeatWhisperComponent::on_frame_(const uint8_t *f, uint8_t n) {
     if (f[2] != kModbus40Addr) return;
     send_ack_();
     if (f[3] == 0x6D) {
-      model_ = nibe::parse_model(f, n);
-      if (!model_.empty()) {
+      std::string announced = nibe::parse_model(f, n);
+      if (!announced.empty()) {
+        model_ = announced;
+        if (entities_created_) {
+          // Fail closed: keep the metadata existing entities were built from;
+          // a reboot (which reloads the saved model) is required to rebuild.
+          const char *cur = active_model_ != nullptr ? active_model_->name : "";
+          if (model_ != cur) {
+            model_reboot_required_ = true;
+            while (!writes_.empty()) writes_.pop_failed();
+            ESP_LOGW("heatwhisper", "Model changed %s -> %s; writes disabled until reboot",
+                     cur, model_.c_str());
+          }
+        } else {
+          activate_model_(model_);
+          create_entities();
+        }
         save_mode(0, model_.c_str());
       }
     } else {
@@ -634,7 +654,7 @@ void HeatWhisperNumber::control(float value) {
   if (parent_ == nullptr) return;
   float v = value;
   int32_t raw;
-  const HwMeta *reg = meta_for(addr_);
+  const HwMeta *reg = parent_->meta_for(addr_);
   if (reg != nullptr) {
     raw = safety::clamp_raw_from_float(value, reg->factor, reg->size, reg->min, reg->max, &v);
   } else {
@@ -820,14 +840,13 @@ static void picker_esc_(std::string &o, const char *s) {
   }
 }
 std::string HeatWhisperPickerHandler::list_json_() const {
-  static const uint16_t TITLES_N = sizeof(HW_TITLES) / sizeof(HwTitle);  // no HW_TITLES_N in catalog.h
-  const uint16_t *addrs = HW_DEFAULTS;
-  uint16_t n = HW_DEFAULTS_N;
-  bool have_model = false;
+  // Active model's rows (fallback while unknown); member meta_for keeps the
+  // picker and create_entities on the same metadata.
+  const HwModel *am = this->parent_->active_model();
+  const HwMeta *rows = am != nullptr ? am->meta : HW_FALLBACK_META;
+  uint16_t n = am != nullptr ? am->meta_n : HW_FALLBACK_META_N;
+  bool have_model = this->parent_->model_known();
   const std::string &model = this->parent_->get_model();
-  if (!model.empty())
-    for (uint8_t i = 0; i < HW_MODELS_N; i++)
-      if (model == HW_MODELS[i].name) { addrs = HW_MODELS[i].addrs; n = HW_MODELS[i].n; have_model = true; break; }
   HeatWhisperSelection sel{};
   const uint16_t *cur = HW_DEFAULTS;  // effective set mirrors create_entities: saved, else defaults
   uint16_t cn = HW_DEFAULTS_N;
@@ -848,20 +867,13 @@ std::string HeatWhisperPickerHandler::list_json_() const {
   bool first = true;
   char num[8];
   for (uint16_t i = 0; i < n; i++) {
-    uint16_t addr = addrs[i];
-    const HwMeta *meta = meta_for(addr);
+    uint16_t addr = rows[i].addr;
+    const HwMeta *meta = this->parent_->meta_for(addr);
     if (meta == nullptr) continue;
-    const HwTitle *te = nullptr;
     const char *title = base_name_for(addr);  // HA-identical display names (Task 3 override table)
-    for (uint16_t t = 0; t < TITLES_N; t++)
-      if (HW_TITLES[t].addr == addr) {
-        if (title == nullptr) title = HW_TITLES[t].title;
-        te = &HW_TITLES[t];
-        break;
-      }
+    if (title == nullptr) title = meta->title;
     if (title == nullptr) continue;
-    const HwHint *hint = hint_for(addr);
-    int8_t hkind = (hint != nullptr) ? (int8_t) hint->kind : -1;
+    int8_t hkind = meta->hint_kind;
     HwTier tier = safety::effective_tier(addr, meta->rw);
     bool uncl = safety::is_unclamped(addr, meta->rw, meta->min, meta->max, hkind);
     uint8_t kind = safety::resolve_kind(addr, meta->rw, hkind, false);
@@ -883,7 +895,7 @@ std::string HeatWhisperPickerHandler::list_json_() const {
     o += ",\"t\":\"";
     picker_esc_(o, title);
     o += "\",\"u\":\"";
-    if (te != nullptr) picker_esc_(o, te->unit);
+    picker_esc_(o, meta->unit);
     o += "\",\"kind\":\"";
     o += KINDS[kind > 3 ? 0 : kind];
     o += "\",\"en\":";
@@ -939,7 +951,6 @@ std::string HeatWhisperPickerHandler::list_json_() const {
   o += "]}";
   return o;
 }
-static bool picker_is_known_addr_(uint16_t addr) { return meta_for(addr) != nullptr; }
 void HeatWhisperPickerHandler::handle_save_(AsyncWebServerRequest *request) {
   std::string s = request->hasArg("addrs") ? request->arg("addrs").c_str() : std::string();
   uint16_t addrs[HW_MAX_SELECTION];
@@ -947,7 +958,9 @@ void HeatWhisperPickerHandler::handle_save_(AsyncWebServerRequest *request) {
   uint64_t ro_mask = 0;
   std::string bad;
   // parse_selection_csv handles dupe elimination before checking the HW_MAX_SELECTION cap.
-  auto err = safety::parse_selection_csv(s, picker_is_known_addr_, addrs, &ro_mask, &count, HW_MAX_SELECTION, &bad);
+  auto err = safety::parse_selection_csv(
+      s, [this](uint16_t a) { return this->parent_->meta_for(a) != nullptr; },
+      addrs, &ro_mask, &count, HW_MAX_SELECTION, &bad);
   if (err == safety::SelectionParseError::BAD_TOKEN) {
     std::string msg = "bad addr '" + bad + "'";
     request->send(400, "text/plain", msg.c_str());
@@ -965,7 +978,7 @@ void HeatWhisperPickerHandler::handle_save_(AsyncWebServerRequest *request) {
     return;
   }
   for (uint16_t k = 0; k < count; k++) {
-    const HwMeta *meta = meta_for(addrs[k]);
+    const HwMeta *meta = this->parent_->meta_for(addrs[k]);
     if (meta == nullptr || safety::effective_tier(addrs[k], meta->rw) == HW_TIER_RO) {
       ro_mask &= ~(uint64_t{1} << k);
     }

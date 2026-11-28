@@ -38,7 +38,7 @@ class HeatWhisperNumber : public esphome::number::Number, public esphome::Compon
   void set_parent(HeatWhisperComponent *p) { parent_ = p; }
   void set_register(uint16_t a) { addr_ = a; }
   uint16_t get_register() const { return addr_; }
-  void control(float value) override;  // clamp to HW_META range, queue_write
+  void control(float value) override;  // clamp to active-model range, queue_write
  protected:
   HeatWhisperComponent *parent_{nullptr};
   uint16_t addr_{0};
@@ -81,6 +81,9 @@ static_assert(sizeof(HeatWhisperMode{}) == 32, "HeatWhisperMode layout");
 
 // NIBE-bus slave address: we emulate a MODBUS40 accessory (fixed 0x20).
 static constexpr uint8_t kModbus40Addr = 0x20;
+// No pinned model: wait this long for a 0x6D announcement before creating
+// read-only fallback sensors (loop() enforces; announcements cut it short).
+static constexpr uint32_t kModelDetectTimeoutMs = 60000;
 static_assert(kMaxSelectionSlots == HW_MAX_SELECTION, "selection slots match catalog cap");
 class HeatWhisperComponent : public esphome::Component, public esphome::uart::UARTDevice {
   public:
@@ -92,6 +95,10 @@ class HeatWhisperComponent : public esphome::Component, public esphome::uart::UA
   void set_poll_registers(const std::vector<uint16_t> &addrs);
   void ensure_polled(uint16_t addr);
   void queue_write(uint16_t addr, int32_t raw, bool dedupe = true) {
+    if (model_reboot_required_) {
+      ESP_LOGW("heatwhisper", "Dropping write addr %u: model changed, reboot required", addr);
+      return;
+    }
     auto res = writes_.enqueue(addr, raw, dedupe, is_modbus_write_in_flight_());
     if (res == QueueResult::DROPPED_UNWRITABLE) {
       ESP_LOGW("heatwhisper", "Dropping sub-20000 write addr %u", addr);
@@ -115,12 +122,18 @@ class HeatWhisperComponent : public esphome::Component, public esphome::uart::UA
   bool save_mode(uint8_t mode, const char *model);
   bool modbus40_seen() const { return modbus40_seen_; }
   void create_entities();
+  // Active-model register lookup; falls back to read-only HW_FALLBACK_META.
+  const HwMeta *meta_for(uint16_t addr) const;
+  const HwModel *active_model() const { return active_model_; }
+  bool model_known() const { return model_known_; }
+  bool model_reboot_required() const { return model_reboot_required_; }
   virtual void on_value(uint16_t addr, float v);  // fans out to entities (Task 5)
   const std::string &get_model() const { return model_; }
   bool is_modbus() const { return modbus_; }
   void loop() override;
   static uint16_t crc16_modbus(const uint8_t *d, size_t n);
  protected:
+  bool activate_model_(const std::string &model);
   void apply_runtime_mode_();
   void on_frame_(const uint8_t *f, uint8_t n);
   void poll_one_();
@@ -145,6 +158,11 @@ class HeatWhisperComponent : public esphome::Component, public esphome::uart::UA
   bool pending_{false};
   esphome::GPIOPin *flow_pin_{nullptr};
   std::string model_;
+  const HwModel *active_model_{nullptr};  // null -> meta_for uses HW_FALLBACK_META
+  bool model_known_{false};
+  bool model_reboot_required_{false};  // announcement changed after creation; fail closed
+  bool entities_created_{false};
+  uint32_t detect_start_{0};
   std::deque<uint8_t> rx_;
   std::deque<uint8_t> mrx_;
   WriteQueue writes_;

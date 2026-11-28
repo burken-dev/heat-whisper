@@ -1,0 +1,539 @@
+# tests/test_runtime_catalog.py — Task 2: runtime active-model lookup.
+# Host-compiled harness (real heatwhisper.cpp + catalog.h against minimal
+# ESPHome stubs, USE_NETWORK on so the picker is compiled and exercised too)
+# plus source contracts. Single translation unit so the static catalog arrays
+# are the same objects the component points at (pointer-equality assertions).
+import os
+import subprocess
+import tempfile
+
+REPO = os.path.join(os.path.dirname(__file__), "..")
+COMP = os.path.join(REPO, "components", "heatwhisper")
+HDR = os.path.join(COMP, "heatwhisper.h")
+CPP = os.path.join(COMP, "heatwhisper.cpp")
+
+# Minimal ESPHome stubs: just enough surface to compile heatwhisper.cpp on the
+# host. Preferences load nothing / save ok; App.register_* record titles;
+# millis() is harness-controlled for the 60s detection timeout.
+STUBS = {
+    "esphome/core/defines.h": "#pragma once\n#define ESPHOME_F(x) x\n",
+    "esphome/core/component.h": """\
+#pragma once
+namespace esphome {
+namespace setup_priority {
+inline constexpr float AFTER_WIFI = 100.0f;
+}
+class Component {
+ public:
+  virtual ~Component() = default;
+  virtual void setup() {}
+  virtual void loop() {}
+  virtual float get_setup_priority() const { return 0.0f; }
+};
+}  // namespace esphome
+""",
+    "esphome/core/log.h": """\
+#pragma once
+namespace esphome {
+// Evaluates (and discards) log args so -Wall sees them used; no format check.
+template <typename... Args>
+inline void stub_log(Args &&...args) { ((void) args, ...); }
+}  // namespace esphome
+#define ESP_LOGW(tag, ...) ::esphome::stub_log(__VA_ARGS__)
+#define ESP_LOGD(tag, ...) ::esphome::stub_log(__VA_ARGS__)
+#define ESP_LOGE(tag, ...) ::esphome::stub_log(__VA_ARGS__)
+#define ESP_LOGV(tag, ...) ::esphome::stub_log(__VA_ARGS__)
+""",
+    "esphome/core/hal.h": """\
+#pragma once
+#include <cstdint>
+namespace esphome {
+inline uint32_t stub_millis = 0;
+inline uint32_t millis() { return stub_millis; }
+inline void delayMicroseconds(uint32_t) {}
+class GPIOPin {
+ public:
+  virtual ~GPIOPin() = default;
+  virtual void setup() {}
+  virtual void digital_write(bool) {}
+};
+}  // namespace esphome
+""",
+    "esphome/core/helpers.h": """\
+#pragma once
+#include <cstddef>
+#include <cstdint>
+#include <vector>
+namespace esphome {
+template <typename T>
+class FixedVector {
+ public:
+  void init(size_t n) { v_.reserve(n); }
+  void push_back(const T &x) { v_.push_back(x); }
+ private:
+  std::vector<T> v_;
+};
+inline uint32_t fnv1_hash_object_id(const char *str, size_t len) {
+  uint32_t h = 2166136261UL;
+  for (size_t i = 0; i < len; i++) { h ^= (uint8_t) str[i]; h *= 16777619UL; }
+  return h;
+}
+}  // namespace esphome
+""",
+    "esphome/core/preferences.h": """\
+#pragma once
+#include <cstdint>
+namespace esphome {
+class ESPPreferenceObject {
+ public:
+  template <typename T> bool load(T *) { return false; }
+  template <typename T> bool save(const T *) { return true; }
+};
+class ESPPreferences {
+ public:
+  template <typename T> ESPPreferenceObject make_preference(uint32_t, bool) { return {}; }
+};
+inline ESPPreferences stub_preferences;
+inline ESPPreferences *global_preferences = &stub_preferences;
+}  // namespace esphome
+""",
+    "esphome/components/uart/uart.h": """\
+#pragma once
+#include <cstddef>
+#include <cstdint>
+#include "esphome/core/hal.h"
+namespace esphome {
+namespace uart {
+class UARTDevice {
+ public:
+  virtual ~UARTDevice() = default;
+  void write_array(const uint8_t *, size_t) {}
+  void flush() {}
+  int available() { return 0; }
+  bool read_byte(uint8_t *) { return false; }
+};
+}  // namespace uart
+}  // namespace esphome
+""",
+    "esphome/components/sensor/sensor.h": """\
+#pragma once
+#include <cstdint>
+#include <vector>
+namespace esphome {
+namespace sensor {
+enum StateClass : uint8_t { STATE_CLASS_NONE = 0, STATE_CLASS_MEASUREMENT = 1, STATE_CLASS_TOTAL_INCREASING = 2 };
+class Filter;
+class Sensor {
+ public:
+  virtual ~Sensor() = default;
+  void publish_state(float) {}
+  void set_accuracy_decimals(uint8_t) {}
+  void set_state_class(StateClass) {}
+  void set_filters(std::vector<Filter *>) {}
+};
+}  // namespace sensor
+}  // namespace esphome
+""",
+    "esphome/components/sensor/filter.h": """\
+#pragma once
+#include "esphome/components/sensor/sensor.h"
+namespace esphome {
+namespace sensor {
+class Filter {
+ public:
+  virtual ~Filter() = default;
+};
+class DeltaFilter : public Filter {
+ public:
+  DeltaFilter(float, float, float, float) {}
+};
+class ThrottleFilter : public Filter {
+ public:
+  explicit ThrottleFilter(uint32_t) {}
+};
+class HeartbeatFilter : public Filter {
+ public:
+  explicit HeartbeatFilter(uint32_t) {}
+};
+}  // namespace sensor
+}  // namespace esphome
+""",
+    "esphome/components/number/number.h": """\
+#pragma once
+namespace esphome {
+namespace number {
+class NumberTraits {
+ public:
+  void set_min_value(float) {}
+  void set_max_value(float) {}
+  void set_step(float) {}
+};
+class Number {
+ public:
+  virtual ~Number() = default;
+  NumberTraits traits;
+  void publish_state(float) {}
+  virtual void control(float) {}
+};
+}  // namespace number
+}  // namespace esphome
+""",
+    "esphome/components/select/select.h": """\
+#pragma once
+#include <cstddef>
+#include <optional>
+#include <string>
+#include "esphome/core/helpers.h"
+namespace esphome {
+namespace select {
+class SelectTraits {
+ public:
+  void set_options(const FixedVector<const char *> &) {}
+};
+class Select {
+ public:
+  virtual ~Select() = default;
+  SelectTraits traits;
+  void publish_state(size_t) {}
+  void publish_state(const std::string &) {}
+  std::optional<size_t> index_of(const std::string &) { return std::nullopt; }
+  virtual void control(const std::string &) {}
+};
+}  // namespace select
+}  // namespace esphome
+""",
+    "esphome/components/switch/switch.h": """\
+#pragma once
+namespace esphome {
+namespace switch_ {
+class Switch {
+ public:
+  virtual ~Switch() = default;
+  void publish_state(bool) {}
+  virtual void write_state(bool) {}
+};
+}  // namespace switch_
+}  // namespace esphome
+""",
+    "esphome/core/application.h": """\
+#pragma once
+#include <cstdint>
+#include <string>
+#include <vector>
+#include "esphome/components/sensor/sensor.h"
+#include "esphome/components/number/number.h"
+#include "esphome/components/select/select.h"
+#include "esphome/components/switch/switch.h"
+namespace esphome {
+class Application {
+ public:
+  std::vector<std::string> sensors, numbers, switches, selects;
+  void register_sensor(sensor::Sensor *, const char *title, uint32_t, uint32_t) { sensors.push_back(title); }
+  void register_number(number::Number *, const char *title, uint32_t, uint32_t) { numbers.push_back(title); }
+  void register_switch(switch_::Switch *, const char *title, uint32_t, uint32_t) { switches.push_back(title); }
+  void register_select(select::Select *, const char *title, uint32_t, uint32_t) { selects.push_back(title); }
+};
+inline Application App;
+}  // namespace esphome
+""",
+    "esphome/components/web_server_base/web_server_base.h": """\
+#pragma once
+#include <map>
+#include <string>
+#include "esphome/core/component.h"
+namespace esphome {
+enum { HTTP_GET = 1, HTTP_POST = 2 };
+class AsyncWebServerRequest {
+ public:
+  int method() const { return method_; }
+  const std::string &url() const { return url_; }
+  bool hasArg(const std::string &n) const { return args_.count(n) != 0; }
+  std::string arg(const std::string &n) const {
+    auto it = args_.find(n);
+    return it != args_.end() ? it->second : std::string();
+  }
+  void send(int code, const char *, const char *body) { last_code_ = code; last_body_ = body; }
+  int method_ = HTTP_GET;
+  std::string url_;
+  std::map<std::string, std::string> args_;
+  int last_code_ = 0;
+  std::string last_body_;
+};
+class AsyncWebHandler {
+ public:
+  virtual ~AsyncWebHandler() = default;
+  virtual bool canHandle(AsyncWebServerRequest *request) const = 0;
+  virtual void handleRequest(AsyncWebServerRequest *request) = 0;
+};
+namespace web_server_base {
+class WebServerBase {
+ public:
+  void init() {}
+  void add_handler(AsyncWebHandler *) {}
+};
+}  // namespace web_server_base
+}  // namespace esphome
+""",
+}
+
+HARNESS = r"""
+// Single TU: include the real component so static catalog arrays are shared.
+#include "heatwhisper.cpp"
+#include <cassert>
+#include <cstdio>
+#include <cstring>
+
+using namespace esphome;
+using namespace esphome::heatwhisper;
+
+struct TestHW : HeatWhisperComponent {
+  using HeatWhisperComponent::activate_model_;
+  using HeatWhisperComponent::on_frame_;
+  using HeatWhisperComponent::writes_;
+  using HeatWhisperComponent::entities_created_;
+};
+
+struct TestPicker {
+  // HeatWhisperPickerHandler is final; drive it through public handleRequest.
+  web_server_base::WebServerBase base;
+  HeatWhisperPickerHandler handler;
+  explicit TestPicker(HeatWhisperComponent *p) : handler(&base, p) {}
+  std::string list_json() {
+    AsyncWebServerRequest req;
+    req.url_ = "/heatwhisper/registers";
+    req.args_["format"] = "json";
+    handler.handleRequest(&req);
+    return req.last_body_;
+  }
+};
+
+static std::string json_row(const std::string &j, const char *addr_key) {
+  auto p = j.find(addr_key);
+  if (p == std::string::npos) return "";
+  return j.substr(p, j.find('}', p) - p);
+}
+
+static void reset_app() {
+  App.sensors.clear(); App.numbers.clear(); App.switches.clear(); App.selects.clear();
+}
+static size_t entity_count() {
+  return App.sensors.size() + App.numbers.size() + App.switches.size() + App.selects.size();
+}
+// 5C 00 20 6D LEN [3 pad bytes] model-bytes CHK; parse_model reads f[8..n-2].
+static std::vector<uint8_t> announcement(const char *model) {
+  std::vector<uint8_t> f = {0x5C, 0x00, 0x20, 0x6D, 0x00, 0x00, 0x00, 0x00};
+  for (const char *p = model; *p; p++) f.push_back((uint8_t) *p);
+  f[4] = (uint8_t) (f.size() - 5);
+  f.push_back(nibe::calc_crc_5c(f.data()));
+  return f;
+}
+
+int main() {
+  // 1. Known name selects that model's array.
+  {
+    TestHW hw;
+    assert(hw.activate_model_("F750"));
+    assert(hw.model_known());
+    assert(hw.active_model() != nullptr);
+    assert(hw.active_model()->meta == HW_MODEL_F750);
+    assert(strcmp(hw.active_model()->name, "F750") == 0);
+  }
+  // 2. Unknown/empty names select fallback metadata and return false.
+  {
+    TestHW hw;
+    assert(hw.activate_model_("F750"));
+    assert(!hw.activate_model_("NoSuchModel"));
+    assert(!hw.model_known());
+    assert(hw.active_model() == nullptr);
+    assert(hw.meta_for(40004) == &HW_FALLBACK_META[0]);
+    assert(hw.meta_for(40018) == nullptr);  // not a fallback register
+    assert(!hw.activate_model_(""));
+    assert(hw.meta_for(40004) == &HW_FALLBACK_META[0]);
+  }
+  // 3. Same address, different model semantics (F750 RO hot gas vs VVMS320
+  //    writable GM limit). rw/title/bounds must differ.
+  {
+    TestHW hw;
+    assert(hw.activate_model_("F750"));
+    const HwMeta *f = hw.meta_for(40018);
+    assert(hw.activate_model_("VVMS320"));
+    const HwMeta *v = hw.meta_for(40018);
+    assert(f != nullptr && v != nullptr && f != v);
+    assert(f->rw == 0 && v->rw == 2);
+    assert(strcmp(f->title, v->title) != 0);
+    assert(f->min != v->min || f->max != v->max);
+  }
+  // 4. No pinned model: setup creates nothing; loop waits the full 60s, then
+  //    builds read-only fallback sensors.
+  {
+    reset_app();
+    TestHW hw;
+    stub_millis = 1000;
+    hw.setup();
+    assert(!hw.entities_created_);
+    assert(entity_count() == 0);
+    stub_millis = 1000 + kModelDetectTimeoutMs - 1;
+    hw.loop();
+    assert(!hw.entities_created_);
+    stub_millis = 1000 + kModelDetectTimeoutMs;
+    hw.loop();
+    assert(hw.entities_created_);
+    assert(!hw.model_known());
+    assert(App.sensors.size() == HW_DEFAULTS_N);
+    assert(App.numbers.empty() && App.switches.empty() && App.selects.empty());
+  }
+  // 5. Announcement before the timeout creates model entities immediately.
+  {
+    reset_app();
+    TestHW hw;
+    stub_millis = 0;
+    hw.setup();
+    auto f = announcement("F750");
+    hw.on_frame_(f.data(), (uint8_t) f.size());
+    assert(hw.entities_created_);
+    assert(hw.model_known());
+    assert(hw.active_model()->meta == HW_MODEL_F750);
+    assert(entity_count() == HW_DEFAULTS_N);
+    assert(!App.numbers.empty());  // F750 43005/47011 are writable -> numbers
+    assert(!hw.model_reboot_required());
+  }
+  // 6. Different announcement after creation: reboot required, writes
+  //    disabled, metadata under existing entities untouched.
+  {
+    reset_app();
+    TestHW hw;
+    hw.set_model("F750");
+    hw.setup();
+    assert(hw.entities_created_ && hw.model_known());
+    const HwMeta *before = hw.meta_for(40018);
+    size_t n_before = entity_count();
+    assert(!hw.writes_.empty());  // setup queued the alarm reset
+    auto f = announcement("VVMS320");
+    hw.on_frame_(f.data(), (uint8_t) f.size());
+    assert(hw.model_reboot_required());
+    assert(hw.active_model()->meta == HW_MODEL_F750);  // not swapped
+    assert(hw.meta_for(40018) == before);
+    assert(entity_count() == n_before);  // no rebuild
+    assert(hw.writes_.empty());  // queued writes dropped
+    hw.queue_write(47011, 5);
+    assert(hw.writes_.empty());  // new writes dropped
+  }
+  // 7. Matching announcement leaves state alone.
+  {
+    reset_app();
+    TestHW hw;
+    hw.set_model("F750");
+    hw.setup();
+    auto f = announcement("F750");
+    hw.on_frame_(f.data(), (uint8_t) f.size());
+    assert(!hw.model_reboot_required());
+    assert(hw.model_known());
+  }
+  // 8. Unknown announcement while waiting: fallback sensors, still not known.
+  {
+    reset_app();
+    TestHW hw;
+    hw.setup();
+    auto f = announcement("TotallyUnknown");
+    hw.on_frame_(f.data(), (uint8_t) f.size());
+    assert(hw.entities_created_);
+    assert(!hw.model_known());
+    assert(App.sensors.size() == HW_DEFAULTS_N);
+    assert(App.numbers.empty());
+  }
+  // 9. Picker JSON follows the active model (member meta_for, not globals).
+  {
+    reset_app();
+    TestHW hw;
+    TestPicker picker(&hw);
+    std::string j = picker.list_json();
+    assert(j.find("\"model\":null") != std::string::npos);  // waiting notice
+    assert(j.find("\"a\":40018") == std::string::npos);  // not a fallback register
+    hw.set_model("F750");
+    assert(hw.activate_model_("F750"));
+    j = picker.list_json();
+    assert(j.find("\"model\":\"F750\"") != std::string::npos);
+    std::string row = json_row(j, "\"a\":40018");
+    assert(row.find("\"kind\":\"sensor\"") != std::string::npos);
+    assert(row.find("\"tier\":0") != std::string::npos);
+    hw.set_model("VVMS320");
+    assert(hw.activate_model_("VVMS320"));
+    j = picker.list_json();
+    row = json_row(j, "\"a\":40018");
+    assert(row.find("\"kind\":\"number\"") != std::string::npos);
+    assert(row.find("\"tier\":2") != std::string::npos);
+  }
+  printf("runtime catalog harness ok\n");
+  return 0;
+}
+"""
+
+
+def _read(p):
+    with open(p) as fh:
+        return fh.read()
+
+
+def _compile_and_run():
+    with tempfile.TemporaryDirectory() as td:
+        for rel, content in STUBS.items():
+            p = os.path.join(td, rel)
+            os.makedirs(os.path.dirname(p), exist_ok=True)
+            with open(p, "w") as fh:
+                fh.write(content)
+        src = os.path.join(td, "harness.cpp")
+        exe = os.path.join(td, "harness")
+        with open(src, "w") as fh:
+            fh.write(HARNESS)
+        p = subprocess.run(
+            ["g++", "-std=c++17", "-Wall", "-Werror", "-DUSE_NETWORK", src, "-o", exe,
+             f"-I{td}", f"-I{COMP}"],
+            capture_output=True, text=True)
+        assert p.returncode == 0, f"compile failed:\n{p.stderr}"
+        p = subprocess.run([exe], capture_output=True, text=True)
+        assert p.returncode == 0, f"harness failed:\n{p.stdout}\n{p.stderr}"
+        assert "runtime catalog harness ok" in p.stdout
+
+
+def test_runtime_catalog_harness():
+    _compile_and_run()
+
+
+def test_no_global_metadata_tables():
+    blob = _read(HDR) + _read(CPP)
+    for gone in ("HW_META[", "HW_META_N", "HW_TITLES", "HW_STRS", "HW_HINTS",
+                 "HwTitle", "HwStr", "HwHint"):
+        assert gone not in blob, f"removed global table still referenced: {gone}"
+
+
+def test_create_entities_uses_member_meta_for():
+    body = _read(CPP).split("void HeatWhisperComponent::create_entities")[1] \
+                     .split("void HeatWhisperComponent::setup")[0]
+    assert "meta_for(addr)" in body
+    assert "hint_kind" in body and "hint_opts" in body
+
+
+def test_list_json_uses_member_meta_for():
+    body = _read(CPP).split("HeatWhisperPickerHandler::list_json_")[1] \
+                     .split("HeatWhisperPickerHandler::handle_save_")[0]
+    assert "parent_->meta_for" in body
+    assert "active_model()" in body
+
+
+def test_setup_activates_pinned_model():
+    body = _read(CPP).split("void HeatWhisperComponent::setup")[1] \
+                     .split("static std::string hw_hex")[0]
+    assert "activate_model_(model_)" in body
+
+
+def test_detect_timeout_constant():
+    assert "kModelDetectTimeoutMs = 60000" in _read(HDR)
+
+
+def test_queue_write_gates_on_reboot_required():
+    body = _read(HDR).split("void queue_write")[1].split("void add_sensor")[0]
+    assert "model_reboot_required_" in body
+
+
+def test_meta_for_is_const_member():
+    assert "const HwMeta *meta_for(uint16_t addr) const" in _read(HDR)

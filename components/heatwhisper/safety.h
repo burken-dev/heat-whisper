@@ -140,9 +140,12 @@ enum class SelectionParseError : uint8_t {
 };
 
 // Parse comma-separated `<addr>[:r|ro|w|rw]` tokens, deduplicating before applying `max_count`.
+// KnownFn is a callable (function pointer or capturing lambda) so callers can
+// validate against their active-model metadata.
+template <typename KnownFn>
 inline SelectionParseError parse_selection_csv(
     const std::string &csv,
-    bool (*is_known)(uint16_t),
+    KnownFn is_known,
     uint16_t *addrs_out,
     uint64_t *ro_mask_out,
     uint16_t *count_out,
@@ -191,7 +194,7 @@ inline SelectionParseError parse_selection_csv(
     }
 
     uint16_t addr = static_cast<uint16_t>(v);
-    if (is_known == nullptr || !is_known(addr)) {
+    if (!is_known(addr)) {
       if (bad_tok_out != nullptr) *bad_tok_out = addr_str;
       return SelectionParseError::UNKNOWN_ADDR;
     }
