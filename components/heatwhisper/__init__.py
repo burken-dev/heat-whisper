@@ -43,7 +43,7 @@ CONFIG_SCHEMA = cv.Schema({
 async def to_code(config):
     var = cg.new_Pvariable(config[cv.GenerateID()])
     await cg.register_component(var, config)
-    # ponytail: factory sensors carry delta/throttle/heartbeat filters but no YAML
+    # ponytail: factory sensors carry delta/throttle filters but no YAML
     # sensor platform exists to trigger it — define what sensor codegen would.
     cg.add_define("USE_SENSOR_FILTER")
     await uart.register_uart_device(var, config)

@@ -50,6 +50,27 @@ heatwhisper:
   #   modbus_address: 1  # peer address
   #   UART baud_rate must match the gateway DIP baud.
 
+binary_sensor:
+  - platform: template
+    name: "HeatWhisper Bus Healthy"
+    id: heatwhisper_bus_healthy
+    entity_category: diagnostic
+
+sensor:
+  - platform: template
+    name: "HeatWhisper Bus Age Seconds"
+    id: heatwhisper_bus_age_seconds
+    lambda: 'return id(heatwhisper_bridge).bus_age_ms() / 1000.0f;'
+    update_interval: 30s
+    entity_category: diagnostic
+    unit_of_measurement: s
+
+interval:
+  - interval: 30s
+    then:
+      - lambda: |-
+          id(heatwhisper_bus_healthy).publish_state(id(heatwhisper_bridge).bus_healthy());
+
 text_sensor:
   # Autodetected from the pump's 0x6D announcement (empty = not heard yet).
   - platform: template

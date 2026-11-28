@@ -169,13 +169,17 @@ bool HeatWhisperComponent::enable_control(const std::string &model, uint8_t prot
 }
 
 void HeatWhisperComponent::record_bus_success_() {
-  bus_seen_ = true;
-  last_bus_success_ms_ = millis();
+  bus_health_.record_success(millis());
+  bus_fresh_ = true;
 }
 
 bool HeatWhisperComponent::bus_healthy() const {
   uint32_t timeout = modbus_ ? kModbusStaleMs : kNibeStaleMs;
-  return bus_seen_ && millis() - last_bus_success_ms_ < timeout;
+  return bus_health_.healthy(millis(), timeout);
+}
+
+uint32_t HeatWhisperComponent::bus_age_ms() const {
+  return bus_health_.age_ms(millis());
 }
 
 bool HeatWhisperComponent::register_write_allowed(uint16_t addr) const {
@@ -294,12 +298,11 @@ void HeatWhisperComponent::create_entities() {
       sen->set_accuracy_decimals(meta->factor >= 100 ? 2 : meta->factor >= 10 ? 1 : 0);
       uint32_t fields = (uint32_t) meta->dc | ((uint32_t) meta->uom << 8);
       if (meta->sc) sen->set_state_class((esphome::sensor::StateClass) meta->sc);
-      // ponytail: mirrors codegen for `delta: 0.1 / throttle: 60s / heartbeat: 5min`
+      // ponytail: mirrors codegen for `delta: 0.1 / throttle: 60s`
       // (sensor/__init__.py: delta_filter_to_code etc.; USE_SENSOR_FILTER via cg.add_define in __init__.py)
       sen->set_filters({
         new esphome::sensor::DeltaFilter(0.1f, 0.0f, std::numeric_limits<float>::infinity(), 0.0f),
         new esphome::sensor::ThrottleFilter(60000),
-        new esphome::sensor::HeartbeatFilter(300000),
       });
       App.register_sensor(sen, title, hash, fields);
       add_sensor(sen);
@@ -387,6 +390,14 @@ void HeatWhisperComponent::tx_(const uint8_t *d, size_t len) {
   ESP_LOGD("wire", "TX: %s", hw_hex(d, len).c_str());
 }
 void HeatWhisperComponent::loop() {
+  if (bus_fresh_ && !bus_healthy()) {
+    for (auto *sensor : sensors_) {
+      // Bypass throttling so unavailable state reaches HA immediately.
+      sensor->internal_send_state_to_frontend(NAN);
+    }
+    ESP_LOGW("heatwhisper", "Bus data stale; register sensors marked unavailable");
+    bus_fresh_ = false;
+  }
   if (!entities_created_ && millis() - detect_start_ >= kModelDetectTimeoutMs) {
     ESP_LOGW("heatwhisper", "No model announcement after %u ms; creating read-only fallback sensors",
              (unsigned) kModelDetectTimeoutMs);

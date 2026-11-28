@@ -127,6 +127,7 @@ class Sensor {
  public:
   virtual ~Sensor() = default;
   void publish_state(float) {}
+  void internal_send_state_to_frontend(float) {}
   void set_accuracy_decimals(uint8_t) {}
   void set_state_class(StateClass) {}
   void set_filters(std::vector<Filter *>) {}

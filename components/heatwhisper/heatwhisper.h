@@ -11,6 +11,7 @@
 #include "esphome/core/preferences.h"
 #include "esphome/core/application.h"
 #include "catalog.h"
+#include "bus_health.h"
 #include "control_grant.h"
 #include "nibe.h"
 #include "safety.h"
@@ -152,6 +153,7 @@ class HeatWhisperComponent : public esphome::Component, public esphome::uart::UA
   bool register_write_allowed(uint16_t addr) const;
   bool request_alarm_reset();
   bool bus_healthy() const;
+  uint32_t bus_age_ms() const;
   virtual void on_value(uint16_t addr, float v);  // fans out to entities (Task 5)
   const std::string &get_model() const { return model_; }
   bool is_modbus() const { return modbus_; }
@@ -188,8 +190,8 @@ class HeatWhisperComponent : public esphome::Component, public esphome::uart::UA
   const HwModel *active_model_{nullptr};  // null -> meta_for uses HW_FALLBACK_META
   bool model_known_{false};
   bool model_reboot_required_{false};  // announcement changed after creation; fail closed
-  bool bus_seen_{false};
-  uint32_t last_bus_success_ms_{0};
+  BusHealth bus_health_;
+  bool bus_fresh_{false};  // cleared after the fresh-to-stale state is published
   SecurityProfile security_profile_{SecurityProfile::FACTORY};
   mutable ControlGrant grant_{};
   mutable bool grant_present_{false};  // const security_mode() clears invalid grants lazily
