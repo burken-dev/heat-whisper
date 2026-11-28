@@ -32,6 +32,11 @@ def resolve_fw_version():
     safe = "".join(c for c in out if (c.isascii() and c.isalnum()) or c in "._-+")
     return safe or "dev"
 def _consume_picker_sockets(config):
+    if not hasattr(web_server_base, "add_httpd_clients"):
+        raise cv.Invalid(
+            "heatwhisper needs ESPHome with web_server_base.add_httpd_clients; "
+            "upgrade with: pip install -r requirements.txt"
+        )
     web_server_base.add_httpd_clients(3, "heatwhisper")
     return config
 

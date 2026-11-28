@@ -43,13 +43,15 @@ Corroboration: CI `build` on `origin/main` after the #45 merge is green
 4. If anything still fails after the upgrade, treat it as a NEW issue and
    investigate from scratch (do not assume it is related).
 
-## Optional hardening (not required, do only if asked)
+## Optional hardening (implemented 2026-11-28)
 
-- Guard `_consume_picker_sockets` with `hasattr(web_server_base,
-  "add_httpd_clients")` and raise a clear `cv.Invalid` telling the user to
-  upgrade ESPHome, instead of an `AttributeError` traceback.
-- Add a CI/local version check (`esphome version` vs `requirements.txt`)
-  so env drift fails fast with a readable message.
+- `_consume_picker_sockets` raises a clear `cv.Invalid` (telling the user
+  to `pip install -r requirements.txt`) when
+  `web_server_base.add_httpd_clients` is missing, instead of an
+  `AttributeError` traceback. Covered by
+  `test_picker_sockets_guard_rejects_old_esphome`.
+- `test_installed_esphome_matches_pin` fails fast with a readable message
+  when the installed ESPHome drifts from `requirements.txt`.
 
 ## Risks
 
