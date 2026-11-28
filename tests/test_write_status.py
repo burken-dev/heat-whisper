@@ -1,0 +1,416 @@
+# tests/test_write_status.py — host tests for truthful write lifecycle reporting
+# and readback-only control state. The component harness executes the real
+# queue, transport paths, authorization, and entity fan-out against ESPHome stubs.
+import os
+import subprocess
+import tempfile
+
+import yaml
+
+from tests.test_runtime_catalog import STUBS as BASE_STUBS
+
+REPO = os.path.join(os.path.dirname(__file__), "..")
+COMP = os.path.join(REPO, "components", "heatwhisper")
+STATUS_H = os.path.join(COMP, "write_status.h")
+
+STATUS_HARNESS = r"""
+#include "write_status.h"
+#include <cassert>
+#include <cstdio>
+using namespace esphome::heatwhisper;
+
+int main() {
+  WriteStatusTracker status;
+  assert(status.status() == WriteStatus::NONE);
+  assert(status.addr() == 0);
+
+  status.begin(47011);
+  assert(status.status() == WriteStatus::PENDING);
+  assert(status.addr() == 47011);
+  status.confirmed(47011);  // a readback before TX is not confirmation
+  assert(status.status() == WriteStatus::PENDING);
+
+  status.sent();
+  assert(status.status() == WriteStatus::SENT);
+  status.confirmed(47041);
+  assert(status.status() == WriteStatus::SENT);
+  status.accepted();
+  assert(status.status() == WriteStatus::ACCEPTED);
+  status.confirmed(47011);
+  assert(status.status() == WriteStatus::CONFIRMED);
+  status.failed();
+  assert(status.status() == WriteStatus::CONFIRMED);
+
+  status.begin(47370);
+  status.failed();
+  assert(status.status() == WriteStatus::FAILED);
+  assert(status.addr() == 47370);
+  status.confirmed(47370);  // a late readback cannot rewrite a terminal failure
+  assert(status.status() == WriteStatus::FAILED);
+
+  printf("write status harness ok\n");
+  return 0;
+}
+"""
+
+HELPERS_STUB = r"""
+#pragma once
+#include <cstddef>
+#include <cstdint>
+#include <vector>
+namespace esphome {
+template <typename T>
+class FixedVector {
+ public:
+  void init(size_t n) { v_.reserve(n); }
+  void push_back(const T &x) { v_.push_back(x); }
+  const std::vector<T> &values() const { return v_; }
+ private:
+  std::vector<T> v_;
+};
+inline uint32_t fnv1_hash_object_id(const char *str, size_t len) {
+  uint32_t h = 2166136261UL;
+  for (size_t i = 0; i < len; i++) { h ^= (uint8_t) str[i]; h *= 16777619UL; }
+  return h;
+}
+}  // namespace esphome
+"""
+
+NUMBER_STUB = r"""
+#pragma once
+#include <cmath>
+namespace esphome {
+namespace number {
+class NumberTraits {
+ public:
+  void set_min_value(float) {}
+  void set_max_value(float) {}
+  void set_step(float) {}
+};
+class Number {
+ public:
+  virtual ~Number() = default;
+  NumberTraits traits;
+  float state{NAN};
+  int publish_count{0};
+  void publish_state(float value) { state = value; publish_count++; }
+  virtual void control(float) {}
+};
+}  // namespace number
+}  // namespace esphome
+"""
+
+SELECT_STUB = r"""
+#pragma once
+#include <algorithm>
+#include <cstddef>
+#include <optional>
+#include <string>
+#include <vector>
+#include "esphome/core/helpers.h"
+namespace esphome {
+namespace select {
+class SelectTraits {
+ public:
+  void set_options(const FixedVector<const char *> &opts) {
+    for (const char *opt : opts.values()) options_.emplace_back(opt);
+  }
+  std::vector<std::string> options_;
+};
+class Select {
+ public:
+  virtual ~Select() = default;
+  SelectTraits traits;
+  size_t state_index{0};
+  int publish_count{0};
+  void publish_state(size_t index) { state_index = index; publish_count++; }
+  void publish_state(const std::string &value) {
+    auto it = std::find(traits.options_.begin(), traits.options_.end(), value);
+    if (it != traits.options_.end()) state_index = it - traits.options_.begin();
+    publish_count++;
+  }
+  std::optional<size_t> index_of(const std::string &value) {
+    auto it = std::find(traits.options_.begin(), traits.options_.end(), value);
+    if (it == traits.options_.end()) return std::nullopt;
+    return (size_t)(it - traits.options_.begin());
+  }
+  virtual void control(const std::string &) {}
+};
+}  // namespace select
+}  // namespace esphome
+"""
+
+SWITCH_STUB = r"""
+#pragma once
+namespace esphome {
+namespace switch_ {
+class Switch {
+ public:
+  virtual ~Switch() = default;
+  bool state{false};
+  int publish_count{0};
+  void publish_state(bool value) { state = value; publish_count++; }
+  virtual void write_state(bool) {}
+};
+}  // namespace switch_
+}  // namespace esphome
+"""
+
+UART_STUB = r"""
+#pragma once
+#include <cstddef>
+#include <cstdint>
+#include <vector>
+#include "esphome/core/hal.h"
+namespace esphome {
+inline std::vector<uint8_t> stub_tx_bytes;
+namespace uart {
+class UARTDevice {
+ public:
+  virtual ~UARTDevice() = default;
+  void write_array(const uint8_t *data, size_t len) {
+    stub_tx_bytes.insert(stub_tx_bytes.end(), data, data + len);
+  }
+  void flush() {}
+  int available() { return 0; }
+  bool read_byte(uint8_t *) { return false; }
+};
+}  // namespace uart
+}  // namespace esphome
+"""
+
+COMPONENT_HARNESS = r"""
+#include "heatwhisper.cpp"
+#include <cassert>
+#include <cstdio>
+#include <cstring>
+
+using namespace esphome;
+using namespace esphome::heatwhisper;
+
+struct TestHW : HeatWhisperComponent {
+  using HeatWhisperComponent::activate_model_;
+  using HeatWhisperComponent::grant_;
+  using HeatWhisperComponent::grant_present_;
+  using HeatWhisperComponent::on_frame_;
+  using HeatWhisperComponent::on_modbus_frame_;
+  using HeatWhisperComponent::pending_;
+  using HeatWhisperComponent::pending_addr_;
+  using HeatWhisperComponent::pending_fc_;
+  using HeatWhisperComponent::poll_one_;
+  using HeatWhisperComponent::record_bus_success_;
+  using HeatWhisperComponent::retry_;
+  using HeatWhisperComponent::writes_;
+};
+
+static void enable_control(TestHW &hw, bool modbus) {
+  stub_millis = 1000;
+  stub_tx_bytes.clear();
+  hw.set_security_profile(SecurityProfile::ADOPTED);
+  hw.set_protocol_is_modbus(modbus);
+  assert(hw.activate_model_("F750"));
+  hw.grant_ = ControlGrant{};
+  hw.grant_.version = kControlGrantVersion;
+  hw.grant_.protocol = modbus ? 1 : 0;
+  std::strncpy(hw.grant_.confirmed_model, "F750", sizeof(hw.grant_.confirmed_model) - 1);
+  hw.grant_present_ = true;
+  hw.record_bus_success_();
+  assert(hw.security_mode() == SecurityMode::CONTROL);
+  assert(hw.register_write_allowed(47011));
+}
+
+static void send_nibe_write(TestHW &hw) {
+  std::vector<uint8_t> slot = {0x5C, 0x00, 0x20, 0x6B, 0x00, 0x00};
+  slot.back() = nibe::calc_crc_5c(slot.data());
+  stub_tx_bytes.clear();
+  hw.on_frame_(slot.data(), (uint8_t)slot.size());
+  assert(stub_tx_bytes.size() == 10);
+}
+
+static void append_crc(std::vector<uint8_t> &frame) {
+  uint16_t crc = HeatWhisperComponent::crc16_modbus(frame.data(), frame.size() - 2);
+  frame[frame.size() - 2] = crc & 0xFF;
+  frame[frame.size() - 1] = crc >> 8;
+}
+
+static void assert_text(const TestHW &hw, const char *expected) {
+  assert(std::strcmp(hw.write_status_text(), expected) == 0);
+}
+
+int main() {
+  // NIBE: enqueue, TX, unrelated readback, then matching register readback.
+  {
+    TestHW hw;
+    enable_control(hw, false);
+    assert_text(hw, "none");
+    assert(hw.last_write_addr() == 0);
+    hw.queue_write(47011, 5);
+    assert(hw.writes_.size() == 1);
+    assert(hw.last_write_addr() == 47011);
+    assert_text(hw, "pending");
+    send_nibe_write(hw);
+    assert(hw.writes_.empty());
+    assert_text(hw, "sent");
+    hw.on_value(47041, 0.0f);
+    assert_text(hw, "sent");
+    hw.on_value(47011, 5.0f);
+    assert_text(hw, "confirmed");
+  }
+
+  // Modbus: ACK is acceptance, not readback confirmation.
+  {
+    TestHW hw;
+    enable_control(hw, true);
+    hw.queue_write(47011, 5);
+    assert_text(hw, "pending");
+    hw.poll_one_();
+    assert(hw.pending_ && hw.pending_fc_ == 6);
+    assert(stub_tx_bytes.size() == 8);
+    assert_text(hw, "sent");
+    std::vector<uint8_t> ack(stub_tx_bytes.begin(), stub_tx_bytes.begin() + 6);
+    ack.resize(8);
+    append_crc(ack);
+    hw.on_modbus_frame_(ack.data(), ack.size());
+    assert(!hw.pending_ && hw.writes_.empty());
+    assert_text(hw, "accepted");
+    hw.on_value(47041, 0.0f);
+    assert_text(hw, "accepted");
+    hw.on_value(47011, 5.0f);
+    assert_text(hw, "confirmed");
+  }
+
+  // Exceptions remain retryable, then become FAILED when retries are exhausted.
+  {
+    TestHW hw;
+    enable_control(hw, true);
+    hw.queue_write(47011, 5);
+    hw.poll_one_();
+    for (int attempt = 0; attempt < 3; attempt++) {
+      if (attempt != 0) hw.poll_one_();
+      std::vector<uint8_t> exception = {1, 0x86, 2, 0, 0};
+      append_crc(exception);
+      hw.on_modbus_frame_(exception.data(), exception.size());
+      if (attempt < 2) assert_text(hw, "sent");
+    }
+    assert(hw.writes_.empty());
+    assert_text(hw, "failed");
+  }
+
+  // Three unanswered transmissions exhaust the existing retry budget.
+  {
+    TestHW hw;
+    enable_control(hw, true);
+    hw.queue_write(47011, 5);
+    hw.poll_one_();
+    for (int attempt = 0; attempt < 2; attempt++) {
+      stub_millis += 5000;
+      hw.poll_one_();
+      assert_text(hw, "sent");
+    }
+    stub_millis += 5000;
+    hw.poll_one_();
+    assert(hw.writes_.empty());
+    assert_text(hw, "failed");
+  }
+
+  // Number/select/switch handlers queue desired values but never publish them;
+  // only the pump readback changes the observed entity state.
+  {
+    TestHW hw;
+    enable_control(hw, false);
+
+    HeatWhisperNumber number;
+    number.set_parent(&hw);
+    number.set_register(47011);
+    hw.add_number(&number);
+    number.state = 2.0f;
+    number.control(5.0f);
+    assert(hw.writes_.size() == 1 && hw.writes_.front().raw == 5);
+    assert(number.publish_count == 0 && number.state == 2.0f);
+    send_nibe_write(hw);
+    assert(number.publish_count == 0 && number.state == 2.0f);
+    hw.on_value(47011, 5.0f);
+    assert(number.publish_count == 1 && number.state == 5.0f);
+
+    HeatWhisperSelect select;
+    select.set_parent(&hw);
+    select.set_register(47041);
+    select.set_mapping({0, 1, 2});
+    select.set_labels({"Off", "Auto", "On"});
+    hw.add_select(&select);
+    select.control("On");
+    assert(hw.writes_.size() == 1 && hw.writes_.front().raw == 2);
+    assert(select.publish_count == 0 && select.state_index == 0);
+    send_nibe_write(hw);
+    assert(select.publish_count == 0 && select.state_index == 0);
+    hw.on_value(47041, 2.0f);
+    assert(select.publish_count == 1 && select.state_index == 2);
+
+    HeatWhisperSwitch sw;
+    sw.set_parent(&hw);
+    sw.set_register(47370);
+    hw.add_switch(&sw);
+    sw.write_state(true);
+    assert(hw.writes_.size() == 1 && hw.writes_.front().raw == 1);
+    assert(sw.publish_count == 0 && !sw.state);
+    send_nibe_write(hw);
+    assert(sw.publish_count == 0 && !sw.state);
+    hw.on_value(47370, 1.0f);
+    assert(sw.publish_count == 1 && sw.state);
+  }
+
+  printf("write status component harness ok\n");
+  return 0;
+}
+"""
+
+
+def _compile_and_run(source, includes, executable_name):
+    with tempfile.TemporaryDirectory() as td:
+        for rel, content in includes.items():
+            path = os.path.join(td, rel)
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, "w") as fh:
+                fh.write(content)
+        src = os.path.join(td, "harness.cpp")
+        exe = os.path.join(td, executable_name)
+        with open(src, "w") as fh:
+            fh.write(source)
+        proc = subprocess.run(
+            ["g++", "-std=c++17", "-Wall", "-Werror", src, "-o", exe,
+             f"-I{td}", f"-I{COMP}"],
+            capture_output=True, text=True,
+        )
+        assert proc.returncode == 0, f"compile failed:\n{proc.stderr}"
+        proc = subprocess.run([exe], capture_output=True, text=True)
+        assert proc.returncode == 0, f"harness failed:\n{proc.stdout}\n{proc.stderr}"
+
+
+def test_write_status_state_machine():
+    assert os.path.exists(STATUS_H), "components/heatwhisper/write_status.h missing"
+    _compile_and_run(STATUS_HARNESS, {}, "write_status")
+
+
+def test_component_write_lifecycle_and_readback_only_controls():
+    stubs = dict(BASE_STUBS)
+    stubs["esphome/core/helpers.h"] = HELPERS_STUB
+    stubs["esphome/components/number/number.h"] = NUMBER_STUB
+    stubs["esphome/components/select/select.h"] = SELECT_STUB
+    stubs["esphome/components/switch/switch.h"] = SWITCH_STUB
+    stubs["esphome/components/uart/uart.h"] = UART_STUB
+    _compile_and_run(COMPONENT_HARNESS, stubs, "write_status_component")
+
+
+def test_ha_write_diagnostics_expose_status_and_register():
+    with open(os.path.join(REPO, "packages", "base.yaml")) as fh:
+        config = yaml.safe_load(fh)
+    status = next(item for item in config["text_sensor"]
+                  if item.get("id") == "heatwhisper_last_write_status")
+    register = next(item for item in config["sensor"]
+                    if item.get("id") == "heatwhisper_last_write_register")
+    assert status["platform"] == "template"
+    assert status["lambda"] == "return id(heatwhisper_bridge).write_status_text();"
+    assert register["platform"] == "template"
+    assert register["lambda"] == "return id(heatwhisper_bridge).last_write_addr();"
+    for entity in (status, register):
+        assert entity["entity_category"] == "diagnostic"

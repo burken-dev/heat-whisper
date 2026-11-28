@@ -64,6 +64,12 @@ sensor:
     update_interval: 30s
     entity_category: diagnostic
     unit_of_measurement: s
+  - platform: template
+    name: "HeatWhisper Last Write Register"
+    id: heatwhisper_last_write_register
+    lambda: 'return id(heatwhisper_bridge).last_write_addr();'
+    update_interval: 1s
+    entity_category: diagnostic
 
 interval:
   - interval: 30s
@@ -83,6 +89,12 @@ text_sensor:
     name: "HeatWhisper version"
     lambda: 'return HW_FW_VERSION;'
     update_interval: 60s
+    entity_category: diagnostic
+  - platform: template
+    name: "HeatWhisper Last Write Status"
+    id: heatwhisper_last_write_status
+    lambda: 'return id(heatwhisper_bridge).write_status_text();'
+    update_interval: 1s
     entity_category: diagnostic
 
 # MQTT opt-in (OFF by default). Add a broker block and each entity

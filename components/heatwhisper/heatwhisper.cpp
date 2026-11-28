@@ -117,7 +117,11 @@ void HeatWhisperComponent::invalidate_control_grant() const {
 
 void HeatWhisperComponent::revoke_control_grant() {
   invalidate_control_grant();
-  while (!writes_.empty()) writes_.pop_failed();
+  while (!writes_.empty()) {
+    write_status_.begin(writes_.front().addr);
+    writes_.pop_failed();
+    write_status_.failed();
+  }
 }
 
 SecurityMode HeatWhisperComponent::security_mode() const {
@@ -164,7 +168,11 @@ bool HeatWhisperComponent::enable_control(const std::string &model, uint8_t prot
   if (!pref.save(&next)) return false;
   grant_ = next;
   grant_present_ = true;
-  while (!writes_.empty()) writes_.pop_failed();  // pending reboot revokes queued writes
+  while (!writes_.empty()) {
+    write_status_.begin(writes_.front().addr);
+    writes_.pop_failed();
+    write_status_.failed();
+  }
   return true;
 }
 
@@ -180,6 +188,22 @@ bool HeatWhisperComponent::bus_healthy() const {
 
 uint32_t HeatWhisperComponent::bus_age_ms() const {
   return bus_health_.age_ms(millis());
+}
+
+const char *HeatWhisperComponent::write_status_text() const {
+  switch (write_status_.status()) {
+    case WriteStatus::NONE: return "none";
+    case WriteStatus::PENDING: return "pending";
+    case WriteStatus::SENT: return "sent";
+    case WriteStatus::ACCEPTED: return "accepted";
+    case WriteStatus::CONFIRMED: return "confirmed";
+    case WriteStatus::FAILED: return "failed";
+  }
+  return "none";
+}
+
+uint16_t HeatWhisperComponent::last_write_addr() const {
+  return write_status_.addr();
 }
 
 bool HeatWhisperComponent::register_write_allowed(uint16_t addr) const {
@@ -530,6 +554,8 @@ void HeatWhisperComponent::poll_one_() {
       retry_ = 0;
       if (pending_fc_ == 6 || pending_fc_ == 16) {
         if (!writes_.empty()) writes_.pop_failed();  // drop failing write
+        write_status_.begin(pending_addr_);
+        write_status_.failed();
       } else if (!polled_.empty()) {
         poll_idx_++;
       }
@@ -540,7 +566,9 @@ void HeatWhisperComponent::poll_one_() {
   if (!writes_.empty()) {
     auto w = writes_.front();
     if (!register_write_allowed(w.addr)) {
+      write_status_.begin(w.addr);
       writes_.pop_failed();
+      write_status_.failed();
       retry_ = 0;
       ESP_LOGW("heatwhisper", "Dropping unauthorized write addr %u before Modbus transmission", w.addr);
       return;
@@ -551,6 +579,7 @@ void HeatWhisperComponent::poll_one_() {
     uint8_t fc = write_fc_for_model_();
     if (wide) fc = 16;  // FC06 cannot write 2 regs; MODBUS40 (16) never emits FC06
     uint16_t wire = w.addr - 1;
+    write_status_.begin(w.addr);
     if (fc == 6 && !wide) {
       uint8_t o[8] = {modbus_addr_, 6, (uint8_t)(wire >> 8), (uint8_t) wire,
                       (uint8_t)((w.raw >> 8) & 0xFF), (uint8_t)(w.raw & 0xFF), 0, 0};
@@ -562,6 +591,7 @@ void HeatWhisperComponent::poll_one_() {
       pending_cnt_ = 1;
       pending_ = true;
       tx_(o, 8);
+      write_status_.sent();
     } else {
       uint32_t u = (uint32_t) w.raw;
       uint16_t hi = wide ? (uint16_t)(u >> 16) : 0, lo = (uint16_t)(u & 0xFFFF), w0 = wide ? hi : lo;
@@ -577,6 +607,7 @@ void HeatWhisperComponent::poll_one_() {
       pending_cnt_ = cnt;
       pending_ = true;
       tx_(o, n + 2);
+      write_status_.sent();
     }
     return;
   }
@@ -604,7 +635,11 @@ void HeatWhisperComponent::on_modbus_frame_(const uint8_t *f, size_t n) {
       retry_ = 0;
       pending_ = false;
       if (pending_fc_ == 6 || pending_fc_ == 16) {
-        if (!writes_.empty()) writes_.pop_failed();
+        if (!writes_.empty()) {
+          write_status_.begin(pending_addr_);
+          writes_.pop_failed();
+          write_status_.failed();
+        }
       } else if (!polled_.empty()) {
         poll_idx_++;
       } else {
@@ -640,7 +675,13 @@ void HeatWhisperComponent::on_modbus_frame_(const uint8_t *f, size_t n) {
     record_bus_success_();
     uint16_t wire = pending_addr_ - 1;
     if (f[2] != (wire >> 8) || f[3] != (wire & 0xFF)) { fail_(); return; }
-    if (!writes_.empty()) writes_.pop_sent();
+    if (!writes_.empty()) {
+      // Retarget the diagnostic to the write this ACK actually completed.
+      write_status_.begin(pending_addr_);
+      write_status_.sent();
+      write_status_.accepted();
+      writes_.pop_sent();
+    }
     pending_ = false;
     retry_ = 0;
   }
@@ -663,14 +704,18 @@ void HeatWhisperComponent::on_frame_(const uint8_t *f, uint8_t n) {
     if (!writes_.empty()) {
       auto w = writes_.front();
       if (!register_write_allowed(w.addr)) {
+        write_status_.begin(w.addr);
         writes_.pop_failed();
+        write_status_.failed();
         ESP_LOGW("heatwhisper", "Dropping unauthorized write addr %u before NIBE transmission", w.addr);
         return;
       }
+      write_status_.begin(w.addr);
       writes_.pop_sent();
       uint8_t o[10];
       nibe::encode_write(w.addr, w.raw, o);
       tx_(o, 10);
+      write_status_.sent();
     } else send_ack_();
   } else if (f[3] == 0x68 || f[3] == 0x6A || f[3] == 0x62 || f[3] == 0x6D) {
     if (f[2] != kModbus40Addr) return;
@@ -763,6 +808,7 @@ void HeatWhisperComponent::on_value(uint16_t addr, float v) {
   const HwMeta *meta = meta_for(addr);
   float f = (meta != nullptr && meta->factor) ? (float) meta->factor : 1.0f;
   writes_.record_known(addr, (int32_t) std::lround(v * f));
+  write_status_.confirmed(addr);
   for (auto *s : sensors_)
     if (s->get_register() == addr) s->publish_state(v);
   for (auto *n : numbers_)
@@ -789,13 +835,11 @@ void HeatWhisperSelect::control(const std::string &value) {
   auto idx = this->index_of(value);
   if (idx.has_value() && idx.value() < raws_.size()) {
     parent_->queue_write(addr_, raws_[idx.value()]);
-    publish_state(value);
   }
 }
 void HeatWhisperSwitch::write_state(bool state) {
   if (parent_ == nullptr) return;
   parent_->queue_write(addr_, state ? 1 : 0);
-  publish_state(state);
 }
 void HeatWhisperAlarmResetButton::press_action() {
   if (parent_ != nullptr) parent_->request_alarm_reset();
@@ -811,7 +855,6 @@ void HeatWhisperNumber::control(float value) {
     raw = (int32_t) std::lround(v);  // unknown register: factor 1
   }
   parent_->queue_write(addr_, raw);
-  publish_state(v);
 }
 // Register picker web UI (Task 4). Implementations live here (not picker.h)
 // so the JSON builder can reuse base_name_for + catalog tables directly.

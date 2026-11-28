@@ -16,6 +16,7 @@
 #include "nibe.h"
 #include "safety.h"
 #include "write_queue.h"
+#include "write_status.h"
 #include <queue>
 #include <deque>
 #include <string>
@@ -108,21 +109,31 @@ class HeatWhisperComponent : public esphome::Component, public esphome::uart::UA
   void ensure_polled(uint16_t addr);
   void queue_write(uint16_t addr, int32_t raw, bool dedupe = true) {
     if (model_reboot_required_) {
+      write_status_.begin(addr);
+      write_status_.failed();
       ESP_LOGW("heatwhisper", "Dropping write addr %u: model changed, reboot required", addr);
       return;
     }
     if (!register_write_allowed(addr)) {
+      write_status_.begin(addr);
+      write_status_.failed();
       ESP_LOGW("heatwhisper", "Dropping write addr %u: control/model/bus policy rejected it", addr);
       return;
     }
     auto res = writes_.enqueue(addr, raw, dedupe, is_modbus_write_in_flight_());
+    if (res == QueueResult::ENQUEUED || res == QueueResult::COALESCED || res == QueueResult::EVICTED_OLDEST)
+      write_status_.begin(addr);
     if (res == QueueResult::DROPPED_UNWRITABLE) {
+      write_status_.begin(addr);
+      write_status_.failed();
       ESP_LOGW("heatwhisper", "Dropping sub-20000 write addr %u", addr);
     } else if (res == QueueResult::EVICTED_OLDEST) {
       ESP_LOGW("heatwhisper", "Write queue full, dropping oldest");
     } else if (res == QueueResult::SKIPPED_NOOP || res == QueueResult::SKIPPED_DUPE) {
       ESP_LOGD("heatwhisper", "Skipping no-op write addr %u (already %d)", addr, (int) raw);
     } else if (res == QueueResult::CANCELLED) {
+      write_status_.begin(addr);
+      write_status_.failed();
       ESP_LOGD("heatwhisper", "Cancelled pending write addr %u (reverted to %d)", addr, (int) raw);
     } else if (res == QueueResult::COALESCED) {
       ESP_LOGD("heatwhisper", "Coalesced pending write addr %u -> %d", addr, (int) raw);
@@ -154,6 +165,8 @@ class HeatWhisperComponent : public esphome::Component, public esphome::uart::UA
   bool request_alarm_reset();
   bool bus_healthy() const;
   uint32_t bus_age_ms() const;
+  const char *write_status_text() const;
+  uint16_t last_write_addr() const;
   virtual void on_value(uint16_t addr, float v);  // fans out to entities (Task 5)
   const std::string &get_model() const { return model_; }
   bool is_modbus() const { return modbus_; }
@@ -200,6 +213,7 @@ class HeatWhisperComponent : public esphome::Component, public esphome::uart::UA
   std::deque<uint8_t> rx_;
   std::deque<uint8_t> mrx_;
   WriteQueue writes_;
+  WriteStatusTracker write_status_;
   std::queue<std::vector<uint8_t>> reads_;
   std::vector<HeatWhisperSensor *> sensors_;
   std::vector<HeatWhisperNumber *> numbers_;
