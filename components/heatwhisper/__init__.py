@@ -32,6 +32,7 @@ def resolve_fw_version():
 CONFIG_SCHEMA = cv.Schema({
     cv.GenerateID(): cv.declare_id(HeatWhisper),
     cv.Optional("protocol", default="nibe"): cv.one_of("nibe", "modbus_rtu"),
+    cv.Optional("security_profile", default="factory"): cv.one_of("factory", "adopted"),
     cv.Optional("model", default=""): cv.string,
     cv.Optional("modbus_address", default=1): cv.int_range(min=1, max=247),
     cv.Optional(CONF_EXTRA_POLL, default=[]): cv.ensure_list(cv.int_),
@@ -70,6 +71,9 @@ async def to_code(config):
         if not config["model"] or config["model"] not in transports:
             raise cv.Invalid("modbus_rtu protocol requires model: one of " + ", ".join(sorted(transports)))
     cg.add(var.set_protocol_is_modbus(protocol == "modbus_rtu"))
+    profile = config["security_profile"].upper()
+    cg.add(var.set_security_profile(cg.RawExpression(
+        f"esphome::heatwhisper::SecurityProfile::{profile}")))
     cg.add(var.set_modbus_address(config["modbus_address"]))
     cg.add(var.set_model(config["model"]))
     # ponytail: entity strings (unit/device_class) live in codegen string tables;

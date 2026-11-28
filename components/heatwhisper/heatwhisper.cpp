@@ -115,6 +115,11 @@ void HeatWhisperComponent::invalidate_control_grant() const {
   pref.save(&cleared);
 }
 
+void HeatWhisperComponent::revoke_control_grant() {
+  invalidate_control_grant();
+  while (!writes_.empty()) writes_.pop_failed();
+}
+
 SecurityMode HeatWhisperComponent::security_mode() const {
   if (security_profile_ == SecurityProfile::FACTORY) {
     if (grant_present_) invalidate_control_grant();
@@ -144,6 +149,7 @@ SecurityMode HeatWhisperComponent::security_mode() const {
 bool HeatWhisperComponent::enable_control(const std::string &model, uint8_t protocol,
                                           const std::string &firmware_confirmation) {
   if (security_profile_ != SecurityProfile::ADOPTED) return false;
+  if (model_reboot_required_) return false;
   if (!model_known_ || active_model_ == nullptr || model != active_model_->name) return false;
   if (model.size() >= sizeof(grant_.confirmed_model)) return false;
   if (protocol != (modbus_ ? 1u : 0u)) return false;
@@ -644,8 +650,7 @@ void HeatWhisperComponent::on_frame_(const uint8_t *f, uint8_t n) {
           const char *cur = active_model_ != nullptr ? active_model_->name : "";
           if (model_ != cur) {
             model_reboot_required_ = true;
-            invalidate_control_grant();
-            while (!writes_.empty()) writes_.pop_failed();
+            revoke_control_grant();
             ESP_LOGW("heatwhisper", "Model changed %s -> %s; writes disabled until reboot",
                      cur, model_.c_str());
           }
@@ -907,6 +912,7 @@ bool HeatWhisperPickerHandler::canHandle(AsyncWebServerRequest *request) const {
   return (m == HTTP_GET && url == ESPHOME_F("/heatwhisper/registers")) ||
          (m == HTTP_POST && url == ESPHOME_F("/heatwhisper/registers/save")) ||
          (m == HTTP_POST && url == ESPHOME_F("/heatwhisper/registers/mode")) ||
+         (m == HTTP_POST && url == ESPHOME_F("/heatwhisper/control/enable")) ||
          (m == HTTP_POST && url == ESPHOME_F("/heatwhisper/reset_alarm"));
 }
 void HeatWhisperPickerHandler::handleRequest(AsyncWebServerRequest *request) {
@@ -917,6 +923,10 @@ void HeatWhisperPickerHandler::handleRequest(AsyncWebServerRequest *request) {
 #else
     const auto &url = request->url();
 #endif
+    if (url == ESPHOME_F("/heatwhisper/control/enable")) {
+      this->handle_control_enable_(request);
+      return;
+    }
     if (url == ESPHOME_F("/heatwhisper/reset_alarm")) {
       this->parent_->queue_write(45171, 1, false);
       request->send(200, "text/plain", "alarm reset queued");
@@ -1058,6 +1068,26 @@ std::string HeatWhisperPickerHandler::list_json_() const {
   o += "]}";
   return o;
 }
+void HeatWhisperPickerHandler::handle_control_enable_(AsyncWebServerRequest *request) {
+  if (this->parent_->security_profile() != SecurityProfile::ADOPTED ||
+      this->parent_->is_modbus()) {
+    request->send(403, "text/plain", "control enable requires an adopted NIBE profile");
+    return;
+  }
+  if (!this->parent_->model_known()) {
+    request->send(409, "text/plain", "unknown model: control enable locked");
+    return;
+  }
+  std::string model = request->hasArg("model") ? request->arg("model").c_str() : std::string();
+  std::string protocol = request->hasArg("protocol") ? request->arg("protocol").c_str() : std::string();
+  std::string firmware = request->hasArg("firmware") ? request->arg("firmware").c_str() : std::string();
+  if (protocol != "0" || model.empty() || firmware.empty() ||
+      !this->parent_->enable_control(model, 0, firmware)) {
+    request->send(400, "text/plain", "model, protocol=0, and exact firmware confirmation required");
+    return;
+  }
+  request->send(200, "text/plain", "saved,reboot");
+}
 void HeatWhisperPickerHandler::handle_save_(AsyncWebServerRequest *request) {
   if (this->parent_->security_profile() == SecurityProfile::FACTORY) {
     request->send(403, "text/plain", "factory profile: read-only");
@@ -1121,6 +1151,7 @@ void HeatWhisperPickerHandler::handle_mode_save_(AsyncWebServerRequest *request)
       request->send(500, "text/plain", "save failed");
       return;
     }
+    this->parent_->revoke_control_grant();
     this->parent_->set_model(model);
     request->send(200, "text/plain", "saved,reboot");
     return;
@@ -1143,6 +1174,7 @@ void HeatWhisperPickerHandler::handle_mode_save_(AsyncWebServerRequest *request)
     request->send(500, "text/plain", "save failed");
     return;
   }
+  this->parent_->revoke_control_grant();
   request->send(200, "text/plain", "saved,reboot");
 }
 #endif  // USE_NETWORK && !USE_ZEPHYR

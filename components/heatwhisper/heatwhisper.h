@@ -140,6 +140,7 @@ class HeatWhisperComponent : public esphome::Component, public esphome::uart::UA
   bool control_enabled() const { return security_mode() == SecurityMode::CONTROL; }
   bool enable_control(const std::string &model, uint8_t protocol, const std::string &firmware_confirmation);
   void invalidate_control_grant() const;
+  void revoke_control_grant();
   bool register_write_allowed(uint16_t addr) const;
   bool bus_healthy() const;
   virtual void on_value(uint16_t addr, float v);  // fans out to entities (Task 5)

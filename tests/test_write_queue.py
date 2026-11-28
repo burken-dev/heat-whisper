@@ -175,7 +175,6 @@ def test_write_queue_header_has_no_esphome_deps():
 def test_heatwhisper_wires_write_queue():
     h = open(os.path.join(REPO, "components", "heatwhisper", "heatwhisper.h")).read()
     cpp = open(os.path.join(REPO, "components", "heatwhisper", "heatwhisper.cpp")).read()
-    base = open(os.path.join(REPO, "packages", "base.yaml")).read()
     assert '#include "write_queue.h"' in h
     assert "WriteQueue writes_;" in h
     assert "bool dedupe = true" in h
@@ -187,10 +186,12 @@ def test_heatwhisper_wires_write_queue():
     assert "writes_.pop_sent()" in cpp
     assert "writes_.pop_failed()" in cpp
     assert "writes_.pop()" not in cpp
-    # One-shot alarm reset (45171) bypasses dedupe everywhere
+    # The web reset path bypasses dedupe; static factory/adopted YAML has no reset button.
     assert "queue_write(45171, 1, false)" in cpp
     assert "queue_write(45171, 1)" not in cpp
-    assert "queue_write(45171, 1, false)" in base
+    for name in ("base.yaml", "security_factory.yaml", "security_adopted.yaml"):
+        profile = open(os.path.join(REPO, "packages", name)).read()
+        assert "queue_write(45171, 1, false)" not in profile
 
 
 def test_poll_one_guards_pop_failed_by_write_fc():

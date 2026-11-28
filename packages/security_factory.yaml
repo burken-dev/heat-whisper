@@ -1,0 +1,10 @@
+# Secret-free, read-only factory image. Wi-Fi setup is USB Improv only.
+# ESP32/S3 add packages/ota_update.yaml for manual public HTTPS pull updates;
+# no network firmware upload, AP, captive portal, or destructive buttons.
+api:
+web_server:
+  port: 80
+  ota: false
+improv_serial:
+heatwhisper:
+  security_profile: factory

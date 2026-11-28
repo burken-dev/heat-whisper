@@ -56,6 +56,16 @@ inline ESPPreferences *global_preferences = &stub_preferences;
 
 STUBS = dict(BASE_STUBS)
 STUBS["esphome/core/preferences.h"] = PREFS_STUB
+STUBS["esphome/components/web_server_base/web_server_base.h"] = STUBS[
+    "esphome/components/web_server_base/web_server_base.h"
+].replace(
+    "  void init() {}\n  void add_handler(AsyncWebHandler *) {}\n",
+    "  void init() {}\n"
+    "  void add_handler(AsyncWebHandler *) { authenticated_handlers++; }\n"
+    "  void add_handler_without_auth(AsyncWebHandler *) { unauthenticated_handlers++; }\n"
+    "  int authenticated_handlers{0};\n"
+    "  int unauthenticated_handlers{0};\n",
+)
 
 HARNESS = r"""
 #include "heatwhisper.cpp"
@@ -87,8 +97,12 @@ struct TestPicker {
     req.url_ = path;
     req.args_ = args;
     handler.handleRequest(&req);
-    return req.last_code_;
+    last_code_ = req.last_code_;
+    last_body_ = req.last_body_;
+    return last_code_;
   }
+  int last_code_{0};
+  std::string last_body_;
 };
 
 static void reset_all() {
@@ -271,6 +285,7 @@ int main() {
     assert(hw.model_reboot_required());
     assert(hw.security_mode() == SecurityMode::ADOPTED);
     assert(!stored_grant_valid());
+    assert(!hw.enable_control("F750", 0, HW_FW_VERSION));  // stale active model is not confirmable
   }
 
   // 6. CONTROL rejects stale bus, unknown/fallback, and read-only addresses;
@@ -423,7 +438,96 @@ int main() {
     assert(hw.writes_.empty());
   }
 
-  // 9. Picker mutation is device-gated: factory denied; unknown model locked;
+  // 9. Control enablement is an authenticated adopted-only NIBE action.
+  {
+    reset_all();
+    TestHW factory;
+    factory.set_model("F750");
+    factory.setup();
+    TestPicker factory_picker(&factory);
+    assert(factory_picker.post("/heatwhisper/control/enable",
+                               {{"model", "F750"}, {"protocol", "0"},
+                                {"firmware", HW_FW_VERSION}}) == 403);
+    assert(!stored_grant_valid());
+
+    reset_all();
+    TestHW unknown;
+    unknown.set_security_profile(SecurityProfile::ADOPTED);
+    unknown.setup();
+    TestPicker unknown_picker(&unknown);
+    assert(unknown_picker.post("/heatwhisper/control/enable",
+                               {{"model", "F750"}, {"protocol", "0"},
+                                {"firmware", HW_FW_VERSION}}) == 409);
+
+    reset_all();
+    TestHW modbus;
+    modbus.set_security_profile(SecurityProfile::ADOPTED);
+    modbus.set_protocol_is_modbus(true);
+    modbus.set_model("F750");
+    modbus.setup();
+    TestPicker modbus_picker(&modbus);
+    assert(modbus_picker.post("/heatwhisper/control/enable",
+                              {{"model", "F750"}, {"protocol", "1"},
+                               {"firmware", HW_FW_VERSION}}) == 403);
+
+    reset_all();
+    TestHW adopted;
+    adopted.set_security_profile(SecurityProfile::ADOPTED);
+    adopted.set_model("F750");
+    adopted.setup();
+    TestPicker picker(&adopted);
+    picker.handler.setup();
+    assert(picker.base.authenticated_handlers == 1);
+    assert(picker.base.unauthenticated_handlers == 0);
+    AsyncWebServerRequest route;
+    route.method_ = HTTP_POST;
+    route.url_ = "/heatwhisper/control/enable";
+    assert(picker.handler.canHandle(&route));
+    route.method_ = HTTP_GET;
+    assert(!picker.handler.canHandle(&route));
+    assert(picker.post("/heatwhisper/control/enable",
+                       {{"model", "F1255"}, {"protocol", "0"},
+                        {"firmware", HW_FW_VERSION}}) == 400);
+    assert(picker.post("/heatwhisper/control/enable",
+                       {{"model", "F750"}, {"protocol", "1"},
+                        {"firmware", HW_FW_VERSION}}) == 400);
+    assert(picker.post("/heatwhisper/control/enable",
+                       {{"model", "F750"}, {"protocol", "0"},
+                        {"firmware", "wrong-firmware"}}) == 400);
+    assert(picker.post("/heatwhisper/control/enable",
+                       {{"model", "F750"}, {"protocol", "0"},
+                        {"firmware", ""}}) == 400);
+    assert(!stored_grant_valid());
+    assert(picker.post("/heatwhisper/control/enable",
+                       {{"model", "F750"}, {"protocol", "0"},
+                        {"firmware", HW_FW_VERSION}}) == 200);
+    assert(picker.last_body_ == "saved,reboot");
+    ControlGrant pending = stored_grant();
+    assert(pending.pending_reboot == 1 && pending.protocol == 0);
+    assert(std::strcmp(pending.confirmed_model, "F750") == 0);
+    assert(adopted.security_mode() == SecurityMode::ADOPTED);
+  }
+
+  // 10. A saved protocol change revokes the grant and queued writes immediately.
+  {
+    reset_all();
+    store_grant(valid_grant());
+    TestHW hw;
+    hw.set_security_profile(SecurityProfile::ADOPTED);
+    hw.set_model("F750");
+    hw.setup();
+    hear_model(hw, "F750");
+    hw.queue_write(47011, 5);
+    assert(hw.writes_.size() == 1);
+    TestPicker picker(&hw);
+    assert(picker.post("/heatwhisper/registers/mode",
+                       {{"mode", "modbus"}, {"model", "F750"}}) == 200);
+    assert(!stored_grant_valid());
+    assert(hw.security_mode() == SecurityMode::ADOPTED);
+    assert(hw.writes_.empty());
+  }
+
+  // 11. Picker mutation is device-gated: factory denied; unknown model locked;
   //    adopted selection still validates every address against active metadata.
   {
     reset_all();
@@ -497,7 +601,7 @@ def test_component_wires_control_authorization():
     assert '#include "control_grant.h"' in hdr
     for api in ("set_security_profile", "security_profile() const", "security_mode() const",
                 "control_enabled() const", "enable_control", "invalidate_control_grant",
-                "register_write_allowed"):
+                "revoke_control_grant", "register_write_allowed"):
         assert api in hdr, f"missing component API: {api}"
     assert "SecurityProfile security_profile_{SecurityProfile::FACTORY}" in hdr
 
@@ -518,7 +622,7 @@ def test_component_wires_control_authorization():
     assert "parent_->meta_for" in save
 
     announce = cpp.split("if (f[3] == 0x6D)")[1].split("} else {")[0]
-    assert "invalidate_control_grant()" in announce
+    assert "revoke_control_grant()" in announce
 
 
 def test_startup_alarm_reset_is_authorization_gated():

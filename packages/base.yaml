@@ -1,6 +1,5 @@
-# Factory image is zero-config: no secrets.yaml needed for first flash.
-# Wi-Fi via Improv (USB, web flasher) or fallback AP + captive portal.
-# HA finds the node via native API (no key on factory image).
+# Common bridge configuration. Security-sensitive API/web/OTA/button blocks
+# live in security_factory.yaml or security_adopted.yaml.
 substitutions:
   # Release version (tag minus 'v'); CI overrides with -s fw_version. Must equal the OTA
   # manifest "version" or the HA update entity never clears. "dev" for local builds.
@@ -12,18 +11,6 @@ esphome:
 wifi:
   reboot_timeout: 15min
   power_save_mode: none
-  ap:
-    ssid: "HeatWhisper"
-    password: "heatwhisper01"  # fallback AP, min 8 chars
-captive_portal:
-improv_serial:
-web_server:
-  port: 80
-  # ponytail: open on factory image so the register picker works immediately; add auth after adoption if exposed.
-api:
-  # ponytail: open on factory image so HA discovers without an unknown key; add encryption after adoption.
-ota:
-  - platform: esphome
 safe_mode:
 logger:
   # ponytail: default baud (not 0) — improv_serial needs logger enabled;
@@ -36,19 +23,6 @@ select:
   - platform: logger
     name: "Log Level"
     entity_category: config
-button:
-  - platform: restart
-    name: "Restart HeatWhisper"
-    entity_category: config
-  - platform: factory_reset
-    name: "Factory Reset HeatWhisper WiFi"
-    entity_category: config
-  - platform: template
-    name: "Reset Heat Pump Alarm"
-    icon: "mdi:alarm-check"
-    entity_category: config
-    on_press:
-      - lambda: 'id(heatwhisper_bridge).queue_write(45171, 1, false);'
 
 # HeatWhisper. Native API is primary; MQTT is opt-in only (see bottom).
 heatwhisper:
@@ -100,6 +74,3 @@ text_sensor:
 #   password: "YOUR_MQTT_PASSWORD"
 #   topic_prefix: "heatwhisper"
 #   discovery: true
-
-# Hardening after adoption (ESPHome dashboard → adopt → secrets, then OTA):
-# add api encryption key, ota password, and web_server auth here.

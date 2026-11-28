@@ -8,8 +8,9 @@ def test_base_yaml_has_managed_update():
     assert "platform: http_request" in update
     assert "source: ${ota_manifest_url}" in update
     assert "update_interval:" in update
-    base = open(os.path.join(REPO, "packages", "base.yaml")).read()
-    assert "platform: esphome" in base  # dashboard OTA stays for all boards
+    factory = open(os.path.join(REPO, "packages", "security_factory.yaml")).read()
+    assert "platform: esphome" not in factory  # factory has no native upload OTA
+    assert "ota: false" in factory  # regular web upload OTA stays disabled
 
 def test_top_level_yamls_define_channel_url():
     for f in ("heatwhisper_esp32.yaml", "heatwhisper_esp32_s3_rs485.yaml"):

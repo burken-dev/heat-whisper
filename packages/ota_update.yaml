@@ -1,5 +1,5 @@
-# Managed OTA only on ESP32 family (Pico W stays manual UF2 — RP2040 has no
-# ESP-Web-Tools chipFamily and no HTTPS cert verification).
+# Factory-only manual public HTTPS pull update on ESP32/S3. Adopted profiles use
+# encrypted native OTA instead; Pico W always stays manual UF2 over USB.
 http_request:
 ota:
   - platform: http_request

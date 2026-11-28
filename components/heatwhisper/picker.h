@@ -23,6 +23,7 @@ class HeatWhisperPickerHandler final : public AsyncWebHandler, public Component 
   std::string list_json_() const;
   void handle_save_(AsyncWebServerRequest *request);
   void handle_mode_save_(AsyncWebServerRequest *request);
+  void handle_control_enable_(AsyncWebServerRequest *request);
   web_server_base::WebServerBase *base_;
   HeatWhisperComponent *parent_;
 };
