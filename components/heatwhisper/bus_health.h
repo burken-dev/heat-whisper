@@ -17,6 +17,8 @@ class BusHealth {
     return seen_ && age_ms(now_ms) < timeout_ms;
   }
 
+  bool seen() const { return seen_; }
+
   uint32_t age_ms(uint32_t now_ms) const { return now_ms - last_success_ms_; }
 
  private:

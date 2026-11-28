@@ -231,6 +231,112 @@ def test_factory_contract_rejects_network_upload_or_ap(unsafe, factory_configs):
         _assert_factory(config, public_update=True)
 
 
+def _write_custom_yaml(directory, body):
+    directory.mkdir(parents=True, exist_ok=True)
+    path = directory / "test.yaml"
+    path.write_text(body)
+    return path
+
+
+@pytest.mark.parametrize("bad_case", (
+    "missing_api_key",
+    "missing_ota",
+    "ota_no_encryption",
+    "missing_web_auth",
+    "basic_web_auth",
+    "public_ota_update",
+))
+def test_esphome_final_validate_rejects_invalid_adopted_esp32(
+        bad_case, tmp_path, component_source):
+    d = tmp_path / f"bad-adopted-{bad_case}"
+    d.mkdir(parents=True, exist_ok=True)
+    key = base64.b64encode(secrets.token_bytes(32)).decode("ascii")
+    pw = base64.urlsafe_b64encode(secrets.token_bytes(24)).decode("ascii")
+    (d / "secrets.yaml").write_text(
+        f"heatwhisper_api_key: {key}\nheatwhisper_web_password: {pw}\n"
+    )
+    api_block = "api:\n" if bad_case == "missing_api_key" else "api:\n  encryption:\n    key: !secret heatwhisper_api_key\n"
+    if bad_case == "missing_ota":
+        ota_block = ""
+    elif bad_case == "ota_no_encryption":
+        ota_block = "ota:\n  - platform: esphome\n"
+    else:
+        ota_block = "ota:\n  - platform: esphome\n    encryption:\n      key: !secret heatwhisper_api_key\n"
+    if bad_case == "missing_web_auth":
+        web_block = "web_server:\n  port: 80\n  ota: false\n"
+    elif bad_case == "basic_web_auth":
+        web_block = "web_server:\n  port: 80\n  ota: false\n  auth:\n    username: admin\n    password: !secret heatwhisper_web_password\n    type: basic\n"
+    else:
+        web_block = "web_server:\n  port: 80\n  ota: false\n  auth:\n    username: admin\n    password: !secret heatwhisper_web_password\n    type: digest\n"
+    extra = (
+        f"packages:\n  ota_update: !include {REPO / 'packages/ota_update.yaml'}\n"
+        if bad_case == "public_ota_update" else ""
+    )
+    cfg = _write_custom_yaml(
+        d,
+        "substitutions:\n"
+        "  ota_manifest_url: https://burken-dev.github.io/heat-whisper/manifest.json\n"
+        "esphome:\n  name: heat-whisper\n"
+        "esp32:\n  board: esp32dev\n  framework:\n    type: arduino\n"
+        "wifi:\n  ssid: probe\n  password: probe-probe\n"
+        "uart:\n  id: heatwhisper_uart\n  tx_pin: GPIO17\n  rx_pin: GPIO16\n  baud_rate: 9600\n"
+        + api_block + ota_block + web_block + extra +
+        "heatwhisper:\n  id: heatwhisper_bridge\n  uart_id: heatwhisper_uart\n  security_profile: adopted\n"
+        f"external_components:\n  - source:\n      type: local\n      path: {component_source}\n",
+    )
+    _resolve(cfg, valid=False)
+
+
+def test_esphome_final_validate_rejects_adopted_pico_with_network_ota(
+        tmp_path, component_source):
+    cfg = _write_fixture(
+        tmp_path / "adopted-pico-ota", "heatwhisper_pico_w.yaml", "adopted",
+        component_source, manual_uf2=False,
+    )
+    _resolve(cfg, valid=False)
+
+
+@pytest.mark.parametrize("bad_case", (
+    "native_ota",
+    "web_ota_platform",
+    "web_ota_true",
+    "captive_portal",
+    "wifi_ap",
+    "button",
+))
+def test_esphome_final_validate_rejects_unsafe_factory(
+        bad_case, tmp_path, component_source):
+    d = tmp_path / f"bad-factory-{bad_case}"
+    d.mkdir(parents=True, exist_ok=True)
+    extra = ""
+    ota_block = ""
+    web_block = "web_server:\n  port: 80\n  ota: false\n"
+    wifi_block = "wifi:\n  ssid: probe\n  password: probe-probe\n"
+    if bad_case == "native_ota":
+        ota_block = "ota:\n  - platform: esphome\n"
+    elif bad_case == "web_ota_platform":
+        ota_block = "ota:\n  - platform: web_server\n"
+    elif bad_case == "web_ota_true":
+        web_block = "web_server:\n  port: 80\n"
+    elif bad_case == "captive_portal":
+        extra = "captive_portal: {}\n"
+    elif bad_case == "wifi_ap":
+        wifi_block += "  ap:\n    ssid: HeatWhisper\n"
+    elif bad_case == "button":
+        extra = "button:\n  - platform: restart\n    name: Restart\n"
+    cfg = _write_custom_yaml(
+        d,
+        "esphome:\n  name: heat-whisper\n"
+        "esp32:\n  board: esp32dev\n  framework:\n    type: arduino\n"
+        + wifi_block +
+        "uart:\n  id: heatwhisper_uart\n  tx_pin: GPIO17\n  rx_pin: GPIO16\n  baud_rate: 9600\n"
+        "api: {}\n" + ota_block + web_block + extra +
+        "heatwhisper:\n  id: heatwhisper_bridge\n  uart_id: heatwhisper_uart\n  security_profile: factory\n"
+        f"external_components:\n  - source:\n      type: local\n      path: {component_source}\n",
+    )
+    _resolve(cfg, valid=False)
+
+
 def test_component_rejects_unknown_security_profile(tmp_path, component_source):
     config = tmp_path / "invalid-profile.yaml"
     config.write_text(

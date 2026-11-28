@@ -23,9 +23,11 @@ using namespace esphome::heatwhisper;
 int main() {
   BusHealth health;
   assert(!health.healthy(0, 120000));
+  assert(!health.seen());
   assert(!health.healthy(500, 120000));
 
   health.record_success(1000);
+  assert(health.seen());
   assert(health.healthy(1000, 30000));
   assert(health.age_ms(1000) == 0);
   assert(health.healthy(30999, 30000));
@@ -59,16 +61,64 @@ SENSOR_STUB = r"""
 #include <cmath>
 #include <cstdint>
 #include <vector>
+#include "esphome/core/hal.h"
 namespace esphome {
 namespace sensor {
-class Filter;
 enum StateClass : uint8_t { STATE_CLASS_NONE = 0, STATE_CLASS_MEASUREMENT = 1, STATE_CLASS_TOTAL_INCREASING = 2 };
+class Sensor;
+class Filter {
+  public:
+    virtual ~Filter() = default;
+    virtual bool apply(float &value) = 0;
+};
+class DeltaFilter : public Filter {
+  public:
+    DeltaFilter(float min_delta, float, float, float) : min_delta_(min_delta) {}
+    bool apply(float &value) override {
+      bool no_val = std::isnan(value);
+      bool no_ref = std::isnan(last_value_);
+      if (no_val && no_ref) return false;
+      if (no_val || no_ref) { last_value_ = value; return true; }
+      if (std::fabs(value - last_value_) > min_delta_) { last_value_ = value; return true; }
+      return false;
+    }
+  private:
+    float min_delta_;
+    float last_value_{NAN};
+};
+class ThrottleFilter : public Filter {
+  public:
+    explicit ThrottleFilter(uint32_t min_ms) : min_ms_(min_ms) {}
+    bool apply(float &value) override {
+      uint32_t now = millis();
+      if (last_input_ == 0 || now - last_input_ >= min_ms_) {
+        last_input_ = now;
+        return true;
+      }
+      (void) value;
+      return false;
+    }
+  private:
+    uint32_t min_ms_;
+    uint32_t last_input_{0};
+};
+class HeartbeatFilter : public Filter {
+  public:
+    explicit HeartbeatFilter(uint32_t) {}
+    bool apply(float &) override { return true; }
+};
 class Sensor {
   public:
     virtual ~Sensor() = default;
     float state{NAN};
     float raw_state{NAN};
-    void publish_state(float value) { raw_state = value; state = value; }
+    void publish_state(float value) {
+      raw_state = value;
+      for (auto *f : filters_) {
+        if (!f->apply(value)) return;
+      }
+      state = value;
+    }
     void internal_send_state_to_frontend(float value) { state = value; }
     void set_accuracy_decimals(uint8_t) {}
     void set_state_class(StateClass) {}
@@ -79,6 +129,11 @@ class Sensor {
 };
 }  // namespace sensor
 }  // namespace esphome
+"""
+
+FILTER_STUB = r"""
+#pragma once
+#include "esphome/components/sensor/sensor.h"
 """
 
 LOG_STUB = r"""
@@ -213,12 +268,13 @@ static void enable_control(TestHW &hw, uint8_t protocol) {
 
 int main() {
   // NIBE: exact 120s boundary, immediate unknown publication, one log per
-  // fresh-to-stale transition, and recovery followed by a new transition.
+  // fresh-to-stale transition, and recovery with identical value inside throttle window.
   {
     reset_all();
     TestHW hw;
     hw.set_model("F750");
     hw.setup();
+    assert(!hw.bus_seen());
     assert(!hw.bus_healthy());
     assert(!hw.sensors_.empty());
     for (auto *sensor : hw.sensors_) assert(sensor->filter_count() == 2);
@@ -227,6 +283,7 @@ int main() {
 
     stub_millis = 1000;
     hear_data(hw);
+    assert(hw.bus_seen());
     assert(hw.bus_healthy());
     assert(hw.bus_age_ms() == 0);
     auto *outdoor = sensor_for(hw, 40004);
@@ -250,12 +307,14 @@ int main() {
     hw.loop();
     assert(stub_warning_count == 1);
 
+    // Recovery within 60s throttle window with the exact same value (12.5f)
+    // must restore state instead of being dropped by DeltaFilter or ThrottleFilter.
     stub_millis = 130001;
     hear_data(hw);
-    hw.on_value(40004, 13.5f);
+    hw.on_value(40004, 12.5f);
     assert(hw.bus_healthy());
     assert(hw.bus_age_ms() == 0);
-    assert(outdoor->state == 13.5f);
+    assert(outdoor->state == 12.5f);
 
     stub_warning_count = 0;
     stub_millis = 250001;
@@ -312,8 +371,27 @@ int main() {
     auto *outdoor = sensor_for(hw, 40004);
     assert(outdoor != nullptr && outdoor->state == 0.0f);
 
+    // Modbus stale inside 60s throttle window must still publish NAN and recover
+    // with the exact same value (0.0f) when communication resumes.
+    stub_millis = 10000;
     hw.poll_one_();
-    stub_millis = 30999;
+    append_crc(response);
+    hw.on_modbus_frame_(response.data(), response.size());
+    assert(hw.bus_healthy());
+    assert(outdoor->state == 0.0f);
+    stub_millis = 40000;
+    hw.loop();
+    assert(!hw.bus_healthy());
+    assert(std::isnan(outdoor->state));
+    stub_millis = 45000;
+    hw.poll_one_();
+    hw.on_modbus_frame_(response.data(), response.size());
+    hw.on_value(40004, 0.0f);
+    assert(hw.bus_healthy());
+    assert(outdoor->state == 0.0f);
+
+    hw.poll_one_();
+    stub_millis = 74999;
     assert(hw.bus_healthy());
     assert(hw.bus_age_ms() == 29999);
 
@@ -324,7 +402,7 @@ int main() {
     append_crc(corrupt);
     corrupt[corrupt.size() - 2] ^= 1;
     hw.on_modbus_frame_(corrupt.data(), corrupt.size());
-    stub_millis = 31000;
+    stub_millis = 75000;
     assert(!hw.bus_healthy());
     assert(hw.bus_age_ms() == 30000);
 
@@ -412,7 +490,7 @@ int main() {
     slot.back() = nibe::calc_crc_5c(slot.data());
     stub_tx_bytes.clear();
     hw.on_frame_(slot.data(), (uint8_t) slot.size());
-    assert(stub_tx_bytes.empty());
+    assert(stub_tx_bytes.size() == 1 && stub_tx_bytes[0] == 0x06);
     assert(hw.writes_.empty());
   }
 
@@ -451,6 +529,7 @@ def test_bus_health_freshness_rollover_and_timeouts():
 def test_component_reports_age_and_invalidates_stale_sensors_once():
     stubs = dict(BASE_STUBS)
     stubs["esphome/components/sensor/sensor.h"] = SENSOR_STUB
+    stubs["esphome/components/sensor/filter.h"] = FILTER_STUB
     stubs["esphome/core/log.h"] = LOG_STUB
     stubs["esphome/components/uart/uart.h"] = UART_STUB
     _compile_and_run(COMPONENT_HARNESS, stubs, "bus_component")
@@ -468,7 +547,10 @@ def test_ha_bus_diagnostics_are_read_only_and_thirty_second():
     assert "lambda" not in healthy  # interval automation publishes this entity
     assert age["platform"] == "template"
     assert age["name"] == "HeatWhisper Bus Age Seconds"
-    assert age["lambda"] == "return id(heatwhisper_bridge).bus_age_ms() / 1000.0f;"
+    assert age["lambda"] == (
+        "return id(heatwhisper_bridge).bus_seen() "
+        "? (id(heatwhisper_bridge).bus_age_ms() / 1000.0f) : NAN;"
+    )
     assert age["unit_of_measurement"] == "s"
     assert age["update_interval"] == "30s"
     publication = next(item for item in config["interval"]

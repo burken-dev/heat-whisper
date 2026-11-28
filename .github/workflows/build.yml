@@ -9,8 +9,8 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7
-        with: { python-version: "3.11" }
-      - run: pip install pytest
+        with: { python-version: "3.12" }
+      - run: pip install pytest -r requirements.txt
       - run: python -m pytest tests/ -v
   compile:
     runs-on: ubuntu-latest

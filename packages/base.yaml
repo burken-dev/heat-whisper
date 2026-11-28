@@ -61,7 +61,7 @@ sensor:
   - platform: template
     name: "HeatWhisper Bus Age Seconds"
     id: heatwhisper_bus_age_seconds
-    lambda: 'return id(heatwhisper_bridge).bus_age_ms() / 1000.0f;'
+    lambda: 'return id(heatwhisper_bridge).bus_seen() ? (id(heatwhisper_bridge).bus_age_ms() / 1000.0f) : NAN;'
     update_interval: 30s
     entity_category: diagnostic
     unit_of_measurement: s

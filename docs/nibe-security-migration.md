@@ -185,9 +185,11 @@ value is not published optimistically as confirmed state.
 
 `HeatWhisper Last Write Status` distinguishes `pending`, `sent`, `accepted`,
 `confirmed`, and `failed`. `CONFIRMED` means a later readback from the same
-register, not proof that the requested raw value was applied. The pump may
-clamp, reject, or revert the write, so the readback can differ. A sent frame or
-Modbus acknowledgement alone is not proof of physical state.
+register matching the expected raw value for stateful controls (or any readback
+for a one-shot alarm reset), not proof that a physical actuator completed its
+work. The pump may clamp, reject, or revert the write, so the readback can
+differ; unconfirmed writes time out to `failed` after 60 seconds. A sent frame
+or Modbus acknowledgement alone is not proof of physical state.
 
 While fallback sensors are active, announcements persist and activate model
 metadata without rebuilding entities; model-specific controls appear on reboot.

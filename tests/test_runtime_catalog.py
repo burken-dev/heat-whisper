@@ -117,6 +117,7 @@ class UARTDevice {
 """,
     "esphome/components/sensor/sensor.h": """\
 #pragma once
+#include <cmath>
 #include <cstdint>
 #include <vector>
 namespace esphome {
@@ -126,8 +127,9 @@ class Filter;
 class Sensor {
  public:
   virtual ~Sensor() = default;
-  void publish_state(float) {}
-  void internal_send_state_to_frontend(float) {}
+  float state{NAN};
+  void publish_state(float value) { state = value; }
+  void internal_send_state_to_frontend(float value) { state = value; }
   void set_accuracy_decimals(uint8_t) {}
   void set_state_class(StateClass) {}
   void set_filters(std::vector<Filter *>) {}
@@ -458,7 +460,15 @@ int main() {
     assert(hw.writes_.empty());  // queued writes dropped
     hw.queue_write(47011, 5);
     assert(hw.writes_.empty());  // new writes dropped
+    assert(!hw.register_write_allowed(47011));
+    hw.set_security_profile(SecurityProfile::ADOPTED);
     TestPicker picker(&hw);
+    AsyncWebServerRequest save_req;
+    save_req.method_ = HTTP_POST;
+    save_req.url_ = "/heatwhisper/registers/save";
+    save_req.args_["addrs"] = "40004";
+    picker.handler.handleRequest(&save_req);
+    assert(save_req.last_code_ == 409);
     std::string j = picker.list_json();
     assert(j.find("\"model\":\"F750\"") != std::string::npos);
     assert(j.find("\"model\":\"F1345\"") == std::string::npos);

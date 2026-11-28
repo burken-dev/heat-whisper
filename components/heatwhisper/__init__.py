@@ -1,6 +1,7 @@
 # components/heatwhisper/__init__.py
 import os, json, subprocess, esphome.codegen as cg
 import esphome.config_validation as cv
+import esphome.final_validate as fv
 from esphome import pins
 from esphome.components import uart, web_server_base
 from .registers import (CATALOG_MODELS, generate_catalog_header, MAX_SELECTION,
@@ -40,6 +41,82 @@ CONFIG_SCHEMA = cv.Schema({
     cv.GenerateID(CONF_PICKER_ID): cv.declare_id(HeatWhisperPickerHandler),
     cv.GenerateID(CONF_WEB_SERVER_BASE_ID): cv.use_id(web_server_base.WebServerBase),
 }).extend(uart.UART_DEVICE_SCHEMA)  # provides uart_id (register_uart_device needs it)
+
+
+def _has_real_secret(val):
+    return isinstance(val, str) and bool(val.strip()) and "YOUR_" not in val
+
+
+def _final_validate_security(config):
+    from esphome.core import CORE
+
+    full = fv.full_config.get()
+    profile = config["security_profile"]
+    ota_list = full.get("ota") or []
+    ota_items = [item for item in ota_list if isinstance(item, dict)]
+    ota_platforms = [item.get("platform") for item in ota_items]
+    update_list = [item for item in (full.get("update") or []) if isinstance(item, dict)]
+    wifi_conf = full.get("wifi") or {}
+    web_conf = full.get("web_server")
+    api_conf = full.get("api") or {}
+
+    if "captive_portal" in full:
+        raise cv.Invalid("captive_portal is not permitted in P0 security profiles")
+    if isinstance(wifi_conf, dict) and "ap" in wifi_conf:
+        raise cv.Invalid("wifi.ap is not permitted in P0 security profiles")
+    if "web_server" in ota_platforms:
+        raise cv.Invalid("ota platform 'web_server' is not permitted")
+    if isinstance(web_conf, dict) and web_conf.get("ota") is not False:
+        raise cv.Invalid("web_server.ota must be explicitly set to false")
+
+    if profile == "factory":
+        if "esphome" in ota_platforms:
+            raise cv.Invalid("factory security_profile forbids ota platform 'esphome'")
+        if full.get("button"):
+            raise cv.Invalid("factory security_profile forbids button entities")
+        if CORE.is_rp2:
+            if ota_platforms or update_list or "http_request" in full:
+                raise cv.Invalid("factory Pico W forbids network OTA and http_request updates")
+        return config
+
+    # profile == "adopted"
+    api_key = (api_conf.get("encryption") or {}).get("key") if isinstance(api_conf, dict) else None
+    if not _has_real_secret(api_key):
+        raise cv.Invalid("adopted security_profile requires a non-placeholder api.encryption.key")
+
+    if not isinstance(web_conf, dict):
+        raise cv.Invalid("adopted security_profile requires web_server with digest auth")
+    auth = web_conf.get("auth")
+    if not isinstance(auth, dict) or auth.get("type") != "digest":
+        raise cv.Invalid("adopted security_profile requires web_server.auth.type: digest")
+    if not _has_real_secret(auth.get("username")) or not _has_real_secret(auth.get("password")):
+        raise cv.Invalid("adopted security_profile requires non-placeholder web_server.auth credentials")
+
+    if (
+        "http_request" in full
+        or "http_request" in ota_platforms
+        or any(item.get("platform") == "http_request" for item in update_list)
+    ):
+        raise cv.Invalid("adopted security_profile forbids public http_request updates")
+
+    if CORE.is_esp32:
+        esphome_otas = [item for item in ota_items if item.get("platform") == "esphome"]
+        if not esphome_otas:
+            raise cv.Invalid("adopted ESP32/S3 requires ota platform 'esphome' with encryption")
+        for item in esphome_otas:
+            if "password" in item:
+                raise cv.Invalid("adopted ota.esphome must use encryption, not password")
+            ota_key = (item.get("encryption") or {}).get("key")
+            if ota_key != api_key:
+                raise cv.Invalid("adopted ota.esphome encryption.key must match api.encryption.key")
+    elif CORE.is_rp2:
+        if ota_platforms:
+            raise cv.Invalid("adopted Pico W forbids network OTA; use manual UF2")
+
+    return config
+
+
+FINAL_VALIDATE_SCHEMA = _final_validate_security
 async def to_code(config):
     var = cg.new_Pvariable(config[cv.GenerateID()])
     await cg.register_component(var, config)

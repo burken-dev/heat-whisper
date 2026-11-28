@@ -16,6 +16,7 @@ STATUS_H = os.path.join(COMP, "write_status.h")
 STATUS_HARNESS = r"""
 #include "write_status.h"
 #include <cassert>
+#include <cstdint>
 #include <cstdio>
 using namespace esphome::heatwhisper;
 
@@ -24,28 +25,56 @@ int main() {
   assert(status.status() == WriteStatus::NONE);
   assert(status.addr() == 0);
 
-  status.begin(47011);
+  status.begin(47011, 5);
   assert(status.status() == WriteStatus::PENDING);
   assert(status.addr() == 47011);
-  status.confirmed(47011);  // a readback before TX is not confirmation
+  status.confirmed(47011, 5);  // a readback before TX is not confirmation
   assert(status.status() == WriteStatus::PENDING);
 
-  status.sent();
+  status.sent(1000, 60000);
   assert(status.status() == WriteStatus::SENT);
-  status.confirmed(47041);
+  status.confirmed(47041, 5);  // different register
   assert(status.status() == WriteStatus::SENT);
-  status.accepted();
+  status.confirmed(47011, 2);  // old/rejected raw value
+  assert(status.status() == WriteStatus::SENT);
+  status.accepted(1500, 60000);
   assert(status.status() == WriteStatus::ACCEPTED);
-  status.confirmed(47011);
+  status.confirmed(47011, 2);
+  assert(status.status() == WriteStatus::ACCEPTED);
+  status.confirmed(47011, 5);
+  assert(status.status() == WriteStatus::CONFIRMED);
+  status.tick(100000);
   assert(status.status() == WriteStatus::CONFIRMED);
   status.failed();
   assert(status.status() == WriteStatus::CONFIRMED);
 
-  status.begin(47370);
+  // Timeout transitions SENT and ACCEPTED to FAILED, including uint32_t rollover.
+  status.begin(47011, 5);
+  status.sent(UINT32_MAX - 100, 1000);
+  status.tick(898);
+  assert(status.status() == WriteStatus::SENT);
+  status.tick(899);
+  assert(status.status() == WriteStatus::FAILED);
+
+  status.begin(47011, 5);
+  status.sent(1000, 1000);
+  status.accepted(2000, 1000);
+  status.tick(2999);
+  assert(status.status() == WriteStatus::ACCEPTED);
+  status.tick(3000);
+  assert(status.status() == WriteStatus::FAILED);
+
+  // One-shot command (match_value = false) confirms on readback regardless of value.
+  status.begin(45171, 1, false);
+  status.sent(1000, 60000);
+  status.confirmed(45171, 0);
+  assert(status.status() == WriteStatus::CONFIRMED);
+
+  status.begin(47370, 1);
   status.failed();
   assert(status.status() == WriteStatus::FAILED);
   assert(status.addr() == 47370);
-  status.confirmed(47370);  // a late readback cannot rewrite a terminal failure
+  status.confirmed(47370, 1);  // a late readback cannot rewrite a terminal failure
   assert(status.status() == WriteStatus::FAILED);
 
   printf("write status harness ok\n");
@@ -253,8 +282,21 @@ int main() {
     assert_text(hw, "sent");
     hw.on_value(47041, 0.0f);
     assert_text(hw, "sent");
+    hw.on_value(47011, 2.0f);  // stale/mismatched readback does not confirm
+    assert_text(hw, "sent");
     hw.on_value(47011, 5.0f);
     assert_text(hw, "confirmed");
+
+    // Unconfirmed NIBE write times out to FAILED after kWriteConfirmTimeoutMs.
+    hw.queue_write(47011, 6);
+    send_nibe_write(hw);
+    assert_text(hw, "sent");
+    stub_millis += kWriteConfirmTimeoutMs;
+    hw.loop();
+    assert_text(hw, "failed");
+    stub_millis += 1000;
+    hw.on_value(47011, 6.0f);  // restore healthy bus & verify terminal failure stays failed
+    assert_text(hw, "failed");
   }
 
   // Modbus: ACK is acceptance, not readback confirmation.
@@ -275,7 +317,21 @@ int main() {
     assert_text(hw, "accepted");
     hw.on_value(47041, 0.0f);
     assert_text(hw, "accepted");
+    hw.on_value(47011, 2.0f);  // old/rejected readback does not confirm
+    assert_text(hw, "accepted");
     hw.on_value(47011, 5.0f);
+    assert_text(hw, "confirmed");
+  }
+
+  // One-shot alarm reset (dedupe=false) confirms on readback even if 45171 reads 0.
+  {
+    TestHW hw;
+    enable_control(hw, false);
+    assert(hw.request_alarm_reset());
+    assert_text(hw, "pending");
+    send_nibe_write(hw);
+    assert_text(hw, "sent");
+    hw.on_value(45171, 0.0f);
     assert_text(hw, "confirmed");
   }
 

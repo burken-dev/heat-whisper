@@ -230,6 +230,7 @@ uint16_t HeatWhisperComponent::last_write_addr() const {
 }
 
 bool HeatWhisperComponent::register_write_allowed(uint16_t addr) const {
+  if (model_reboot_required_) return false;
   if (!nibe::is_writable(addr)) return false;
   const HwMeta *meta = meta_for(addr);
   if (meta == nullptr) return false;
@@ -433,10 +434,13 @@ void HeatWhisperComponent::tx_(const uint8_t *d, size_t len) {
   ESP_LOGD("wire", "TX: %s", hw_hex(d, len).c_str());
 }
 void HeatWhisperComponent::loop() {
+  write_status_.tick(millis());
   if (bus_fresh_ && !bus_healthy()) {
     for (auto *sensor : sensors_) {
-      // Bypass throttling so unavailable state reaches HA immediately.
-      sensor->internal_send_state_to_frontend(NAN);
+      // Feed NAN through DeltaFilter so recovery with the same value is not dropped,
+      // and force-send if ThrottleFilter suppressed the unavailable transition.
+      sensor->publish_state(NAN);
+      if (!std::isnan(sensor->state)) sensor->internal_send_state_to_frontend(NAN);
     }
     ESP_LOGW("heatwhisper", "Bus data stale; register sensors marked unavailable");
     bus_fresh_ = false;
@@ -580,7 +584,7 @@ void HeatWhisperComponent::poll_one_() {
   if (!writes_.empty()) {
     auto w = writes_.front();
     if (!register_write_allowed(w.addr)) {
-      write_status_.begin(w.addr);
+      write_status_.begin(w.addr, w.raw, w.dedupe);
       writes_.pop_failed();
       write_status_.failed();
       retry_ = 0;
@@ -593,7 +597,7 @@ void HeatWhisperComponent::poll_one_() {
     uint8_t fc = write_fc_for_model_();
     if (wide) fc = 16;  // FC06 cannot write 2 regs; MODBUS40 (16) never emits FC06
     uint16_t wire = w.addr - 1;
-    write_status_.begin(w.addr);
+    write_status_.begin(w.addr, w.raw, w.dedupe);
     if (fc == 6 && !wide) {
       uint8_t o[8] = {modbus_addr_, 6, (uint8_t)(wire >> 8), (uint8_t) wire,
                       (uint8_t)((w.raw >> 8) & 0xFF), (uint8_t)(w.raw & 0xFF), 0, 0};
@@ -605,7 +609,7 @@ void HeatWhisperComponent::poll_one_() {
       pending_cnt_ = 1;
       pending_ = true;
       tx_(o, 8);
-      write_status_.sent();
+      write_status_.sent(millis(), kWriteConfirmTimeoutMs);
     } else {
       uint32_t u = (uint32_t) w.raw;
       uint16_t hi = wide ? (uint16_t)(u >> 16) : 0, lo = (uint16_t)(u & 0xFFFF), w0 = wide ? hi : lo;
@@ -621,7 +625,7 @@ void HeatWhisperComponent::poll_one_() {
       pending_cnt_ = cnt;
       pending_ = true;
       tx_(o, n + 2);
-      write_status_.sent();
+      write_status_.sent(millis(), kWriteConfirmTimeoutMs);
     }
     return;
   }
@@ -695,9 +699,10 @@ void HeatWhisperComponent::on_modbus_frame_(const uint8_t *f, size_t n) {
     if (f[2] != (wire >> 8) || f[3] != (wire & 0xFF) || !echoed) { fail_(); return; }
     record_bus_success_();
     // Retarget the diagnostic to the write this ACK actually completed.
-    write_status_.begin(pending_addr_);
-    write_status_.sent();
-    write_status_.accepted();
+    uint32_t now_ms = millis();
+    write_status_.begin(pending_addr_, write.raw, write.dedupe);
+    write_status_.sent(now_ms, kWriteConfirmTimeoutMs);
+    write_status_.accepted(now_ms, kWriteConfirmTimeoutMs);
     writes_.pop_sent();
     pending_ = false;
     retry_ = 0;
@@ -718,18 +723,19 @@ void HeatWhisperComponent::on_frame_(const uint8_t *f, uint8_t n) {
     if (!writes_.empty()) {
       auto w = writes_.front();
       if (!register_write_allowed(w.addr)) {
-        write_status_.begin(w.addr);
+        write_status_.begin(w.addr, w.raw, w.dedupe);
         writes_.pop_failed();
         write_status_.failed();
         ESP_LOGW("heatwhisper", "Dropping unauthorized write addr %u before NIBE transmission", w.addr);
+        send_ack_();
         return;
       }
-      write_status_.begin(w.addr);
+      write_status_.begin(w.addr, w.raw, w.dedupe);
       writes_.pop_sent();
       uint8_t o[10];
       nibe::encode_write(w.addr, w.raw, o);
       tx_(o, 10);
-      write_status_.sent();
+      write_status_.sent(millis(), kWriteConfirmTimeoutMs);
     } else send_ack_();
   } else if (f[3] == 0x68 || f[3] == 0x6A || f[3] == 0x62 || f[3] == 0x6D) {
     if (f[2] != kModbus40Addr) return;
@@ -823,16 +829,22 @@ void HeatWhisperComponent::ensure_polled(uint16_t addr) {
 void HeatWhisperComponent::on_value(uint16_t addr, float v) {
   const HwMeta *meta = meta_for(addr);
   float f = (meta != nullptr && meta->factor) ? (float) meta->factor : 1.0f;
-  writes_.record_known(addr, (int32_t) std::lround(v * f));
-  write_status_.confirmed(addr);
-  for (auto *s : sensors_)
-    if (s->get_register() == addr) s->publish_state(v);
+  int32_t raw = (int32_t) std::lround(v * f);
+  writes_.record_known(addr, raw);
+  write_status_.confirmed(addr, raw);
+  for (auto *s : sensors_) {
+    if (s->get_register() == addr) {
+      bool was_unavailable = std::isnan(s->state);
+      s->publish_state(v);
+      if (was_unavailable && std::isnan(s->state)) s->internal_send_state_to_frontend(v);
+    }
+  }
   for (auto *n : numbers_)
     if (n->get_register() == addr) n->publish_state(v);
   for (auto *sw : switches_)
     if (sw->get_register() == addr) sw->publish_state(v != 0);
   for (auto *sel : selects_)
-    if (sel->get_register() == addr) sel->publish_raw((int32_t) std::lround(v * f));
+    if (sel->get_register() == addr) sel->publish_raw(raw);
 }
 void HeatWhisperSelect::set_labels(const std::vector<std::string> &labels) {
   labels_ = labels;  // ponytail: fill before set_options; realloc would dangle traits pointers
@@ -1196,6 +1208,10 @@ void HeatWhisperPickerHandler::handle_control_enable_(AsyncWebServerRequest *req
 void HeatWhisperPickerHandler::handle_save_(AsyncWebServerRequest *request) {
   if (this->parent_->security_profile() == SecurityProfile::FACTORY) {
     request->send(403, "text/plain", "factory profile: read-only");
+    return;
+  }
+  if (this->parent_->model_reboot_required()) {
+    request->send(409, "text/plain", "model changed: reboot required before saving selection");
     return;
   }
   if (!this->parent_->model_known()) {

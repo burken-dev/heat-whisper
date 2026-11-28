@@ -94,6 +94,7 @@ static_assert(sizeof(HeatWhisperMode{}) == 32, "HeatWhisperMode layout");
 static constexpr uint8_t kModbus40Addr = 0x20;
 static constexpr uint32_t kNibeStaleMs = 120000;
 static constexpr uint32_t kModbusStaleMs = 30000;
+static constexpr uint32_t kWriteConfirmTimeoutMs = 60000;
 static_assert(kMaxSelectionSlots == HW_MAX_SELECTION, "selection slots match catalog cap");
 class HeatWhisperComponent : public esphome::Component, public esphome::uart::UARTDevice {
   public:
@@ -106,22 +107,22 @@ class HeatWhisperComponent : public esphome::Component, public esphome::uart::UA
   void ensure_polled(uint16_t addr);
   void queue_write(uint16_t addr, int32_t raw, bool dedupe = true) {
     if (model_reboot_required_) {
-      write_status_.begin(addr);
+      write_status_.begin(addr, raw, dedupe);
       write_status_.failed();
       ESP_LOGW("heatwhisper", "Dropping write addr %u: model changed, reboot required", addr);
       return;
     }
     if (!register_write_allowed(addr)) {
-      write_status_.begin(addr);
+      write_status_.begin(addr, raw, dedupe);
       write_status_.failed();
       ESP_LOGW("heatwhisper", "Dropping write addr %u: control/model/bus policy rejected it", addr);
       return;
     }
     auto res = writes_.enqueue(addr, raw, dedupe, is_modbus_write_in_flight_());
     if (res == QueueResult::ENQUEUED || res == QueueResult::COALESCED || res == QueueResult::EVICTED_OLDEST)
-      write_status_.begin(addr);
+      write_status_.begin(addr, raw, dedupe);
     if (res == QueueResult::DROPPED_UNWRITABLE) {
-      write_status_.begin(addr);
+      write_status_.begin(addr, raw, dedupe);
       write_status_.failed();
       ESP_LOGW("heatwhisper", "Dropping sub-20000 write addr %u", addr);
     } else if (res == QueueResult::EVICTED_OLDEST) {
@@ -129,7 +130,7 @@ class HeatWhisperComponent : public esphome::Component, public esphome::uart::UA
     } else if (res == QueueResult::SKIPPED_NOOP || res == QueueResult::SKIPPED_DUPE) {
       ESP_LOGD("heatwhisper", "Skipping no-op write addr %u (already %d)", addr, (int) raw);
     } else if (res == QueueResult::CANCELLED) {
-      write_status_.begin(addr);
+      write_status_.begin(addr, raw, dedupe);
       write_status_.failed();
       ESP_LOGD("heatwhisper", "Cancelled pending write addr %u (reverted to %d)", addr, (int) raw);
     } else if (res == QueueResult::COALESCED) {
@@ -161,6 +162,7 @@ class HeatWhisperComponent : public esphome::Component, public esphome::uart::UA
   bool register_write_allowed(uint16_t addr) const;
   bool request_alarm_reset();
   bool bus_healthy() const;
+  bool bus_seen() const { return bus_health_.seen(); }
   uint32_t bus_age_ms() const;
   const char *write_status_text() const;
   uint16_t last_write_addr() const;
