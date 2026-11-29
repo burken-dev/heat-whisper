@@ -1,0 +1,59 @@
+name: pages-refresh
+on:
+  push:
+    branches: [main]
+    paths:
+      - index.html
+      - docs/pics/**
+      - .github/workflows/pages-refresh.yml
+  workflow_dispatch:
+jobs:
+  pages-build:
+    runs-on: ubuntu-latest
+    permissions: { contents: read }
+    steps:
+      - uses: actions/checkout@v7
+      - name: Compose Stable and Beta Pages from latest GitHub Releases
+        run: |
+          set -euo pipefail
+          mkdir -p public
+
+          STABLE=$(gh release list --exclude-drafts --exclude-pre-releases -L 1 --json tagName -q '.[0].tagName // empty' 2>/dev/null || true)
+          BETA=$(gh release list --exclude-drafts -L 50 --json tagName,isPrerelease -q '[.[].tagName | select(test("-beta"))][0] // empty' 2>/dev/null || true)
+          [ "$STABLE" = "null" ] && STABLE=
+          [ "$BETA" = "null" ] && BETA=
+
+          publish_channel() {
+            local tag=$1 dest=$2 base=$3
+            [ -n "$tag" ] || return 0
+            local tmp="/tmp/ch-${tag}"
+            rm -rf "$tmp"
+            gh release download "$tag" -D "$tmp" -p 'heatwhisper_*'
+            mkdir -p "$dest/pics"
+            cp "$tmp"/heatwhisper_* "$dest"/
+            cp index.html "$dest"/
+            cp docs/pics/wiring_esp32_s3_f750.png "$dest/pics/"
+            python3 scripts/stamp_manifest.py manifest.json "$dest/manifest.json" "${tag#v}" "$base" "$dest"
+          }
+
+          publish_channel "$STABLE" public "https://burken-dev.github.io/heat-whisper"
+          publish_channel "$BETA" public/beta "https://burken-dev.github.io/heat-whisper/beta"
+
+          test -f public/manifest.json || test -f public/beta/manifest.json
+        env:
+          GH_TOKEN: ${{ github.token }}
+      - uses: actions/upload-pages-artifact@v5
+        with: { path: public }
+  pages:
+    runs-on: ubuntu-latest
+    needs: pages-build
+    concurrency:
+      group: pages
+      cancel-in-progress: false
+    permissions: { pages: write, id-token: write }
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v5
