@@ -66,3 +66,30 @@ def test_readme_links_advanced_hardware_and_complete_entities():
     assert "switch.heatwhisper_unlock_firmware_upload" in readme
     headings = [line for line in readme.splitlines() if re.match(r"^#{1,6}\s+Troubleshooting\b", line)]
     assert len(headings) == 1
+
+
+def test_waveshare_image_is_downsized_and_clickable():
+    readme = _read("README.md")
+    assert not re.search(r"!\[[^\]]*\]\(docs/pics/waveshare_esp32_s3\.jpg\)", readme)
+    readme_match = re.search(
+        r'<a\b[^>]*href="docs/pics/waveshare_esp32_s3\.jpg"[^>]*>\s*'
+        r'<img\b[^>]*src="docs/pics/waveshare_esp32_s3\.jpg"[^>]*width="(\d+)"[^>]*>\s*</a>',
+        readme,
+    )
+    assert readme_match is not None
+    assert int(readme_match.group(1)) <= 120
+
+    html = _read("index.html")
+    assert ".hero-img, .wiring-img" not in html
+    assert re.search(
+        r'<a\b[^>]*href="\./pics/waveshare_esp32_s3\.jpg"[^>]*>\s*'
+        r'<img\b[^>]*class="hero-img"[^>]*src="\./pics/waveshare_esp32_s3\.jpg"[^>]*>\s*</a>',
+        html,
+    )
+    hero_css_match = re.search(r"^\s*\.hero-img\s*\{([^}]*)\}", html, re.DOTALL | re.MULTILINE)
+    assert hero_css_match is not None
+    hero_css = hero_css_match.group(1)
+    assert re.search(r"width:\s*auto\s*;", hero_css)
+    max_h_match = re.search(r"max-height:\s*(\d+)px\s*;", hero_css)
+    assert max_h_match is not None
+    assert int(max_h_match.group(1)) <= 260

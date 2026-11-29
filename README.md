@@ -2,7 +2,7 @@
 
 Local, zero-logic ESPHome RS485 bridge that connects **NIBE F/VVM** heat pumps to **Home Assistant** (or opt-in MQTT) by emulating NIBE's MODBUS 40 accessory (`0x20`). HeatWhisper exposes pump sensors and optional writable controls so your own Home Assistant automations or energy optimizers decide when to heat, boost hot water, or shift loads.
 
-![Waveshare ESP32-S3-RS485-CAN](docs/pics/waveshare_esp32_s3.jpg)
+<a href="docs/pics/waveshare_esp32_s3.jpg" title="Click to view full size"><img src="docs/pics/waveshare_esp32_s3.jpg" alt="Waveshare ESP32-S3-RS485-CAN" width="75"></a>
 
 ### Recommended Hardware: Waveshare ESP32-S3-RS485-CAN
 
