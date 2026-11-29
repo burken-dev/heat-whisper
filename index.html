@@ -104,40 +104,21 @@
     color: var(--warn-text);
   }
   .banner[hidden] { display: none; }
-  .hero-grid {
-    display: grid;
-    grid-template-columns: 1fr auto;
-    gap: 1.25rem;
-    align-items: center;
-  }
-  .hero-figure {
+  .wiring-figure {
     margin: 0;
     display: flex;
     flex-direction: column;
     align-items: center;
     gap: 0.3rem;
   }
-  .hero-img-link {
-    display: inline-block;
+  .wiring-img-link {
+    display: block;
+    width: 100%;
     border-radius: 8px;
     cursor: zoom-in;
   }
-  .hero-img-link:hover .hero-img {
+  .wiring-img-link:hover .wiring-img {
     border-color: var(--accent);
-  }
-  .hero-img {
-    width: auto;
-    max-height: 220px;
-    max-width: 100%;
-    height: auto;
-    border-radius: 8px;
-    border: 1px solid var(--border);
-    display: block;
-    background: #fff;
-  }
-  .hero-caption {
-    font-size: 0.78rem;
-    color: var(--muted);
   }
   .wiring-img {
     width: 100%;
@@ -146,6 +127,10 @@
     border: 1px solid var(--border);
     display: block;
     background: #fff;
+  }
+  .wiring-caption {
+    font-size: 0.78rem;
+    color: var(--muted);
   }
   .flash-actions { margin: 1rem 0 0.4rem; display: flex; flex-wrap: wrap; align-items: center; gap: 0.8rem; }
   .steps { margin: 0; padding-left: 1.25rem; display: grid; gap: 0.9rem; }
@@ -178,8 +163,7 @@
   summary { cursor: pointer; font-weight: 600; }
   details > *:not(summary) { margin-top: 0.65rem; }
   @media (max-width: 680px) {
-    .hero-grid, .wiring-grid { grid-template-columns: 1fr; }
-    .hero-figure { justify-self: center; }
+    .wiring-grid { grid-template-columns: 1fr; }
     .card { padding: 1rem; }
   }
 </style>
@@ -204,21 +188,11 @@
       <span><strong>WebSerial not supported in this browser.</strong> Open this page in desktop <strong>Chrome</strong> or <strong>Edge</strong> over HTTPS (or <code>localhost</code>) to flash via USB.</span>
     </div>
 
-    <div class="hero-grid">
-      <div>
-        <p>Connect your <strong>Waveshare ESP32-S3-RS485-CAN</strong> (or DIY ESP32) via USB-C with pump RS485 disconnected, then click <strong>Install</strong>. The manifest selects ESP32 vs. ESP32-S3 automatically.</p>
-        <div class="flash-actions">
-          <esp-web-install-button manifest="./manifest.json"></esp-web-install-button>
-        </div>
-        <p class="muted">After flashing, click <strong>Configure Wi-Fi</strong> in the dialog (<strong>Improv over USB</strong>).</p>
-      </div>
-      <figure class="hero-figure">
-        <a class="hero-img-link" href="./pics/waveshare_esp32_s3.jpg" target="_blank" rel="noopener noreferrer" title="Click to view full size">
-          <img class="hero-img" src="./pics/waveshare_esp32_s3.jpg" alt="Waveshare ESP32-S3-RS485-CAN module">
-        </a>
-        <figcaption class="hero-caption">Click to enlarge</figcaption>
-      </figure>
+    <p>Connect your <strong>Waveshare ESP32-S3-RS485-CAN</strong> (or DIY ESP32) via USB-C with pump RS485 disconnected, then click <strong>Install</strong>. The manifest selects ESP32 vs. ESP32-S3 automatically.</p>
+    <div class="flash-actions">
+      <esp-web-install-button manifest="./manifest.json"></esp-web-install-button>
     </div>
+    <p class="muted">After flashing, click <strong>Configure Wi-Fi</strong> in the dialog (<strong>Improv over USB</strong>).</p>
   </section>
 
   <section class="card">
@@ -232,7 +206,12 @@
         <strong>Wire the 4 screw terminals to <code>AA3-X4</code>:</strong>
         Power off the heat pump, unclip the Waveshare case, set the onboard <strong>RS485 <code>120R</code></strong> jumper to <strong>ON</strong> for a single-drop bus, and <strong>unplug USB-C</strong>. Connect the 4 screw terminals (7–36 V powered directly from the pump's 12 V bus; leave CAN H/L unconnected), then power on the pump:
         <div class="wiring-grid">
-          <img class="wiring-img" src="./pics/wiring_esp32_s3_f750.png" alt="Wiring Waveshare ESP32-S3-RS485-CAN to NIBE F750 AA3-X4">
+          <figure class="wiring-figure">
+            <a class="wiring-img-link" href="./pics/wiring_esp32_s3_f750.png" target="_blank" rel="noopener noreferrer" title="Click to view full size">
+              <img class="wiring-img" src="./pics/wiring_esp32_s3_f750.png" alt="Wiring Waveshare ESP32-S3-RS485-CAN to NIBE F750 AA3-X4">
+            </a>
+            <figcaption class="wiring-caption">Click to enlarge</figcaption>
+          </figure>
           <table>
             <thead>
               <tr><th>NIBE <code>AA3-X4</code></th><th>Signal</th><th>Waveshare</th></tr>

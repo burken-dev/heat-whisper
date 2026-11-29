@@ -33,12 +33,13 @@ def test_index_html_has_channel_switcher_manifest_and_webserial_notice():
 def test_index_html_embeds_pics_and_build_yml_copies_to_both_channels():
     html = _read("index.html")
     yml = _read(".github/workflows/build.yml")
-    for img in ("waveshare_esp32_s3.jpg", "wiring_esp32_s3_f750.png"):
-        assert f"./pics/{img}" in html
-        assert os.path.exists(os.path.join(REPO, "docs", "pics", img))
-        assert img in yml
-    assert '"$DEST/pics/"' in yml
-    assert '"$OTHER/pics/"' in yml
+    assert "./pics/wiring_esp32_s3_f750.png" in html
+    assert os.path.exists(os.path.join(REPO, "docs", "pics", "wiring_esp32_s3_f750.png"))
+    assert os.path.exists(os.path.join(REPO, "docs", "pics", "waveshare_esp32_s3.jpg"))
+    assert "waveshare_esp32_s3.jpg" not in html
+    assert "waveshare_esp32_s3.jpg" not in yml
+    assert 'cp docs/pics/wiring_esp32_s3_f750.png "$DEST/pics/"' in yml
+    assert 'cp docs/pics/wiring_esp32_s3_f750.png "$OTHER/pics/"' in yml
 
 
 def test_build_yml_splits_pages_build_and_deploy_jobs():
@@ -94,16 +95,12 @@ def test_waveshare_image_is_downsized_and_clickable():
     assert int(readme_match.group(1)) <= 120
 
     html = _read("index.html")
-    assert ".hero-img, .wiring-img" not in html
+    for removed in ("waveshare_esp32_s3.jpg", "hero-img", "hero-figure", "hero-grid"):
+        assert removed not in html
     assert re.search(
-        r'<a\b[^>]*href="\./pics/waveshare_esp32_s3\.jpg"[^>]*>\s*'
-        r'<img\b[^>]*class="hero-img"[^>]*src="\./pics/waveshare_esp32_s3\.jpg"[^>]*>\s*</a>',
+        r'<a\b[^>]*href="\./pics/wiring_esp32_s3_f750\.png"[^>]*target="_blank"[^>]*>\s*'
+        r'<img\b[^>]*class="wiring-img"[^>]*src="\./pics/wiring_esp32_s3_f750\.png"[^>]*>\s*</a>',
         html,
     )
-    hero_css_match = re.search(r"^\s*\.hero-img\s*\{([^}]*)\}", html, re.DOTALL | re.MULTILINE)
-    assert hero_css_match is not None
-    hero_css = hero_css_match.group(1)
-    assert re.search(r"width:\s*auto\s*;", hero_css)
-    max_h_match = re.search(r"max-height:\s*(\d+)px\s*;", hero_css)
-    assert max_h_match is not None
-    assert int(max_h_match.group(1)) <= 260
+    assert "cursor: zoom-in" in html
+    assert "Click to enlarge" in html
