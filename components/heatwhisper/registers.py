@@ -75,7 +75,7 @@ HIGH_RISK_REGS = frozenset({
     # Defrost parameters (icing / freeze risk)
     47294, 47295, 47296, 47299, 47313, 47473,
     # Compressor & additive DM start/step thresholds
-    47206, 47208, 47209, 47210, 48072, 49228, 49229, 49294,
+    47206, 47209, 47210, 48072, 49228, 49229, 49294,
     # Bus / accessory & alarm behavior config (can break MODBUS40 or disable alarm protection)
     40196, 40197, 41020, 41031,
     47365, 47366, 47367, 47368,
