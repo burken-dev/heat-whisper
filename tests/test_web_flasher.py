@@ -41,6 +41,20 @@ def test_index_html_embeds_pics_and_build_yml_copies_to_both_channels():
     assert '"$OTHER/pics/"' in yml
 
 
+def test_build_yml_splits_pages_build_and_deploy_jobs():
+    import yaml
+
+    data = yaml.safe_load(_read(".github/workflows/build.yml"))
+    jobs = data["jobs"]
+    assert "pages-build" in jobs and "pages" in jobs
+    assert jobs["pages"]["needs"] == "pages-build"
+    build_uses = [step.get("uses", "") for step in jobs["pages-build"]["steps"]]
+    deploy_uses = [step.get("uses", "") for step in jobs["pages"]["steps"]]
+    assert any(u.startswith("actions/upload-pages-artifact@") for u in build_uses)
+    assert any(u.startswith("actions/deploy-pages@") for u in deploy_uses)
+    assert not any(u.startswith("actions/upload-pages-artifact@") for u in deploy_uses)
+
+
 def test_readme_links_advanced_hardware_and_complete_entities():
     adv = _read("docs/advanced-hardware.md")
     for needle in (
