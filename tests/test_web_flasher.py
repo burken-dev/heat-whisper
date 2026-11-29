@@ -104,3 +104,31 @@ def test_waveshare_image_is_downsized_and_clickable():
     )
     assert "cursor: zoom-in" in html
     assert "Click to enlarge" in html
+
+
+def test_pages_refresh_workflow_rebuilds_both_channels_on_flasher_updates():
+    import yaml
+
+    raw = _read(".github/workflows/pages-refresh.yml")
+    data = yaml.safe_load(raw)
+    triggers = data.get(True) or data.get("on")
+    assert "workflow_dispatch" in triggers
+    assert triggers["push"]["branches"] == ["main"]
+    assert "index.html" in triggers["push"]["paths"]
+    assert "docs/pics/**" in triggers["push"]["paths"]
+
+    jobs = data["jobs"]
+    assert "pages-build" in jobs and "pages" in jobs
+    assert jobs["pages"]["needs"] == "pages-build"
+    assert jobs["pages"]["concurrency"]["group"] == "pages"
+    build_uses = [step.get("uses", "") for step in jobs["pages-build"]["steps"]]
+    deploy_uses = [step.get("uses", "") for step in jobs["pages"]["steps"]]
+    assert any(u.startswith("actions/upload-pages-artifact@") for u in build_uses)
+    assert any(u.startswith("actions/deploy-pages@") for u in deploy_uses)
+    assert not any(u.startswith("actions/upload-pages-artifact@") for u in deploy_uses)
+
+    assert "docs/pics/wiring_esp32_s3_f750.png" in raw
+    assert "scripts/stamp_manifest.py" in raw
+    assert "https://burken-dev.github.io/heat-whisper" in raw
+    assert "https://burken-dev.github.io/heat-whisper/beta" in raw
+    assert "waveshare_esp32_s3.jpg" not in raw
