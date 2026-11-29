@@ -106,11 +106,40 @@
   .banner[hidden] { display: none; }
   .hero-grid {
     display: grid;
-    grid-template-columns: 1.2fr 0.8fr;
-    gap: 1.2rem;
+    grid-template-columns: 1fr auto;
+    gap: 1.25rem;
     align-items: center;
   }
-  .hero-img, .wiring-img {
+  .hero-figure {
+    margin: 0;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 0.3rem;
+  }
+  .hero-img-link {
+    display: inline-block;
+    border-radius: 8px;
+    cursor: zoom-in;
+  }
+  .hero-img-link:hover .hero-img {
+    border-color: var(--accent);
+  }
+  .hero-img {
+    width: auto;
+    max-height: 220px;
+    max-width: 100%;
+    height: auto;
+    border-radius: 8px;
+    border: 1px solid var(--border);
+    display: block;
+    background: #fff;
+  }
+  .hero-caption {
+    font-size: 0.78rem;
+    color: var(--muted);
+  }
+  .wiring-img {
     width: 100%;
     height: auto;
     border-radius: 8px;
@@ -150,6 +179,7 @@
   details > *:not(summary) { margin-top: 0.65rem; }
   @media (max-width: 680px) {
     .hero-grid, .wiring-grid { grid-template-columns: 1fr; }
+    .hero-figure { justify-self: center; }
     .card { padding: 1rem; }
   }
 </style>
@@ -182,9 +212,12 @@
         </div>
         <p class="muted">After flashing, click <strong>Configure Wi-Fi</strong> in the dialog (<strong>Improv over USB</strong>).</p>
       </div>
-      <div>
-        <img class="hero-img" src="./pics/waveshare_esp32_s3.jpg" alt="Waveshare ESP32-S3-RS485-CAN module">
-      </div>
+      <figure class="hero-figure">
+        <a class="hero-img-link" href="./pics/waveshare_esp32_s3.jpg" target="_blank" rel="noopener noreferrer" title="Click to view full size">
+          <img class="hero-img" src="./pics/waveshare_esp32_s3.jpg" alt="Waveshare ESP32-S3-RS485-CAN module">
+        </a>
+        <figcaption class="hero-caption">Click to enlarge</figcaption>
+      </figure>
     </div>
   </section>
 
