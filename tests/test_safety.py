@@ -304,3 +304,14 @@ def test_heatwhisper_wires_safety_and_picker_ui():
     html = cpp.split("HW_PICKER_HTML[] =")[1].split("bool HeatWhisperPickerHandler::canHandle")[0]
     for needle in ('id="adv"', 'id="tf"', 'Read-only (sensor)', ':r', 'confirm('):
         assert needle in html, f"missing picker UI element/logic: {needle}"
+
+
+def test_picker_ro_checkbox_gated_on_control():
+    cpp = open(CPP).read()
+    html = cpp.split("HW_PICKER_HTML[] =")[1].split("bool HeatWhisperPickerHandler::canHandle")[0]
+    assert "roc" in html
+    ro = html.split("function roHtml")[1].split("function ")[0]
+    assert "disabled" in ro, "roHtml must disable roc checkbox"
+    assert "security_mode" in ro and "control" in ro, "ro gate must check control state"
+    assert "Enable Heat Pump Control" in html
+    assert "Writable needs control" in html

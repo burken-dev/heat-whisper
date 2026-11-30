@@ -1140,6 +1140,7 @@ details summary{cursor:pointer;font-weight:600;padding:.2em 0}
 <div id="ctlmsg" class="k"></div></div>
 <div class="card">
 <div class="presets"><button id="predef" type="button">Defaults (17 sensors)</button><button id="preopt" type="button">Smart Optimizer Essentials</button></div>
+<div id="ronote" class="k" style="display:none">Writable needs control — enable Heat Pump Control above, then restart, to edit Read-only checkboxes.</div>
 <div class="row"><input id="q" placeholder="Filter by address or name&hellip;" size="28">
 <select id="tf"><option value="-1">All tiers</option><option value="0">Read-only sensors</option><option value="1">Standard controls</option><option value="2">Advanced / installer</option><option value="3">High risk</option></select>
 <label><input type="checkbox" id="eo"> enabled only</label>
@@ -1169,7 +1170,7 @@ MM=$('mm'),MG=$('mgo'),MN=$('mnibe'),GM=$('mmsg'),DET=$('mdet'),BAN=$('mbanner')
 RN=$('rmumsg'),NM=$('nm'),NMG=$('nmgo'),NMA=$('nmauto'),NMM=$('nmmsg'),
 RST=$('rst'),RSTM=$('rstmsg'),MAINT=$('maint'),BC=$('bcount'),DIRTY=$('dirty'),
 RB=$('refbtn'),RM=$('refmsg'),PD=$('predef'),PO=$('preopt'),
-ST1=$('st1'),ST2=$('st2'),ST3=$('st3');
+ST1=$('st1'),ST2=$('st2'),ST3=$('st3'),RNO=$('ronote');
 const TL=['Read-only','Control','Installer','High Risk'];
 const DEFS=[40004,40008,40012,40013,40014,40033,43005,43009,43084,43086,45001,47011,47041,47370,47371,47387,48132];
 const OPT=new Set([47011,47041,47370,47371,47387,48132]);
@@ -1210,7 +1211,9 @@ function updateWarn(){
 }
 function roHtml(r){
   if(!(r.en&&r.tier>0))return '';
-  return '<label class="ro"><input type="checkbox" class="roc" data-a="'+r.a+'"'+(r.ro?' checked':'')+'> Read-only (sensor)</label>'+(r.uncl&&!r.ro?'<span class="rw-warn">(writable: no catalog range, uses integer bounds)</span>':'');
+  const ctrlActive=curMeta&&curMeta.security_mode==='control';
+  const dis=ctrlActive?'':' disabled title="Writable needs control — enable Heat Pump Control first"';
+  return '<label class="ro"><input type="checkbox" class="roc" data-a="'+r.a+'"'+(r.ro?' checked':'')+dis+'> Read-only (sensor)</label>'+(r.uncl&&!r.ro?'<span class="rw-warn">(writable: no catalog range, uses integer bounds)</span>':'');
 }
 function rowHtml(r){
   const eff=(r.tier===0||r.ro)?'sensor':r.kind;
@@ -1271,6 +1274,7 @@ function applyStatus(j,preserveEdits){
     CEW.style.display='block';CDW.style.display='none';
     CS.textContent=j.security_mode==='claimed'?'(read-only until enabled)':'(unclaimed — add in Home Assistant first)';
   }
+  if(RNO){const ca=j.security_mode==='control';RNO.style.display=ca?'none':'block';}
   if(NM){NM.innerHTML=(j.models||[]).map(m=>'<option'+(m.m===(j.model||'F750')?' selected':'')+'>'+esc(m.m)+'</option>').join('');}
   MM.innerHTML=(j.modbus_models||[]).map(m=>'<option>'+esc(m)+'</option>').join('');
   if(j.runtime&&j.runtime.model)MM.value=j.runtime.model;
@@ -1296,6 +1300,7 @@ L.onchange=e=>{
   if(t.classList.contains('enc')){
     const was=r.en;r.en=t.checked;if(!was&&r.en&&r.tier>0)r.ro=!!r.uncl;
   }else if(t.classList.contains('roc')){
+    if(t.disabled)return;
     if(r.tier>0)r.ro=t.checked;
   }else return;
   const li=t.closest('li');
