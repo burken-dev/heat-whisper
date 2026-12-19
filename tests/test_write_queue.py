@@ -60,15 +60,21 @@ int main() {
     assert(q.empty());
   }
 
-  // 6. Post-TX pre-readback duplicate skipped; contradictory readback re-enables write
+  // 6. pop_sent() does NOT mark value known until pump readback arrives;
+  //    retry before readback re-enqueues, and matching readback triggers SKIPPED_NOOP.
   {
     WriteQueue q;
     q.record_known(47011, 0);
     assert(q.enqueue(47011, 2) == QueueResult::ENQUEUED);
     q.pop_sent();
     assert(q.empty());
+    // Before readback: pump may have dropped/rejected 0x6B, so same target can retry
+    assert(q.enqueue(47011, 2) == QueueResult::ENQUEUED);
+    q.pop_sent();
+    // Once readback confirms 2, repeating 2 is SKIPPED_NOOP
+    q.record_known(47011, 2);
     assert(q.enqueue(47011, 2) == QueueResult::SKIPPED_NOOP);
-    // Pump readback reveals pump stayed at 0
+    // Pump readback reveals pump stayed at 0 -> retry 2 enqueues
     q.record_known(47011, 0);
     assert(q.enqueue(47011, 2) == QueueResult::ENQUEUED);
     assert(q.size() == 1);

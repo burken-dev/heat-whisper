@@ -43,10 +43,15 @@ class ESPPreferenceObject {
 };
 class ESPPreferences {
  public:
+  int sync_count{0};
   template <typename T> ESPPreferenceObject make_preference(uint32_t type, bool) {
     ESPPreferenceObject pref;
     pref.type_ = type;
     return pref;
+  }
+  bool sync() {
+    sync_count++;
+    return true;
   }
 };
 inline ESPPreferences stub_preferences;
@@ -828,9 +833,11 @@ int main() {
                        {{"model", "F750"}, {"protocol", "0"},
                         {"firmware", ""}}) == 400);
     assert(!stored_grant_valid());
+    int before_sync = stub_preferences.sync_count;
     assert(picker.post("/heatwhisper/control/enable",
                        {{"model", "F750"}, {"protocol", "0"},
                         {"firmware", HW_FW_VERSION}}) == 200);
+    assert(stub_preferences.sync_count > before_sync);
     assert(picker.last_body_ == "saved,reboot");
     std::string pending_json = picker.list_json();
     assert(pending_json.find("\"control_pending_reboot\":1") != std::string::npos);
@@ -838,7 +845,9 @@ int main() {
     assert(pending.pending_reboot == 1 && pending.protocol == 0);
     assert(std::strcmp(pending.confirmed_model, "F750") == 0);
     assert(claimed.security_mode() == SecurityMode::CLAIMED);
+    before_sync = stub_preferences.sync_count;
     assert(picker.post("/heatwhisper/control/disable", {}) == 200);
+    assert(stub_preferences.sync_count > before_sync);
     assert(picker.last_body_ == "disabled,reboot");
     assert(!stored_grant_valid());
   }
@@ -914,9 +923,25 @@ int main() {
     claimed.set_model("F750");
     claimed.setup();
     TestPicker picker(&claimed);
-    assert(picker.post("/heatwhisper/registers/save", {{"addrs", "40004,47011:r"}}) == 200);
+    int save_sync_before = stub_preferences.sync_count;
+    assert(picker.post("/heatwhisper/registers/save", {{"addrs", "40004,47011,47041"}}) == 200);
+    assert(stub_preferences.sync_count > save_sync_before);
     assert(picker.post("/heatwhisper/registers/save", {{"addrs", "49999"}}) == 400);
     assert(picker.post("/heatwhisper/registers/save", {{"addrs", "40004:bad"}}) == 400);
+
+    // CLAIMED save must force ro=1 on tier>0 rows in NVS so enabling CONTROL later
+    // never silently turns them into writable number/select entities.
+    assert(picker.post("/heatwhisper/control/enable",
+                       {{"model", "F750"}, {"protocol", "0"},
+                        {"firmware", HW_FW_VERSION}}) == 200);
+    App.sensors.clear(); App.numbers.clear(); App.switches.clear(); App.selects.clear(); App.buttons.clear();
+    TestHW rebooted;
+    rebooted.set_api_provisioned_for_test(true);
+    rebooted.set_model("F750");
+    rebooted.setup();
+    assert(rebooted.security_mode() == SecurityMode::CONTROL);
+    assert(App.sensors.size() == 3);
+    assert(App.numbers.empty() && non_system_switches() == 0 && App.selects.empty());
   }
 
   // 12. Port-80 CSRF protection on all mutating picker POST routes.
@@ -1233,3 +1258,131 @@ def test_startup_alarm_reset_is_removed():
     setup = cpp.split("void HeatWhisperComponent::setup")[1] \
                 .split("static std::string hw_hex")[0]
     assert "queue_write(45171" not in setup
+
+
+def test_picker_multithreaded_dispatch():
+    mt_harness = r"""
+#define HW_TEST_THREADS 1
+#include "heatwhisper.cpp"
+#include <atomic>
+#include <cassert>
+#include <cstdio>
+#include <cstring>
+#include <thread>
+
+using namespace esphome;
+using namespace esphome::heatwhisper;
+
+struct TestHW : HeatWhisperComponent {
+  using HeatWhisperComponent::on_frame_;
+  using HeatWhisperComponent::writes_;
+};
+
+int main() {
+  stub_pref_store().clear();
+  stub_millis = 1000;
+  App.sensors.clear(); App.numbers.clear(); App.switches.clear(); App.selects.clear(); App.buttons.clear();
+
+  ControlGrant g{};
+  g.version = kControlGrantVersion;
+  g.protocol = 0;
+  std::strncpy(g.confirmed_model, "F750", sizeof(g.confirmed_model) - 1);
+  global_preferences->make_preference<ControlGrant>(HW_GRANT_TYPE, true).save(&g);
+
+  TestHW hw;
+  hw.set_api_provisioned_for_test(true);
+  hw.set_model("F750");
+
+  web_server_base::WebServerBase base;
+  HeatWhisperPickerHandler handler(&base, &hw);
+
+  std::atomic<bool> ready{false};
+  std::atomic<bool> stop{false};
+  std::thread loop_thread([&]() {
+    hw.setup();
+    hw.set_picker_unlocked(true);
+    uint8_t frame[10] = {0x5C, 0x00, 0x20, 0x68, 0x04, 0x44, 0x9C, 0x7D, 0x00, 0xE9};
+    hw.on_frame_(frame, sizeof(frame));
+    ready.store(true);
+    while (!stop.load()) {
+      hw.on_frame_(frame, sizeof(frame));
+      hw.loop();
+      std::this_thread::yield();
+    }
+  });
+  while (!ready.load()) std::this_thread::yield();
+
+  for (int i = 0; i < 100; i++) {
+    {
+      AsyncWebServerRequest req;
+      req.method_ = HTTP_GET;
+      req.url_ = "/heatwhisper/registers";
+      req.args_["format"] = "json";
+      handler.handleRequest(&req);
+      assert(req.last_code_ == 200);
+      assert(req.last_body_.find("\"model\":\"F750\"") != std::string::npos);
+    }
+    {
+      AsyncWebServerRequest req;
+      req.method_ = HTTP_POST;
+      req.url_ = "/heatwhisper/registers/save";
+      req.args_["addrs"] = "40004,47011:r";
+      req.headers_["X-HeatWhisper-Request"] = "1";
+      handler.handleRequest(&req);
+      assert(req.last_code_ == 200);
+    }
+    {
+      AsyncWebServerRequest req;
+      req.method_ = HTTP_POST;
+      req.url_ = "/heatwhisper/reset_alarm";
+      req.headers_["X-HeatWhisper-Request"] = "1";
+      handler.handleRequest(&req);
+      assert(req.last_code_ == 200);
+    }
+  }
+
+  // Also test enable/disable control from httpd thread.
+  {
+    AsyncWebServerRequest req;
+    req.method_ = HTTP_POST;
+    req.url_ = "/heatwhisper/control/disable";
+    req.headers_["X-HeatWhisper-Request"] = "1";
+    handler.handleRequest(&req);
+    assert(req.last_code_ == 200);
+  }
+  {
+    AsyncWebServerRequest req;
+    req.method_ = HTTP_POST;
+    req.url_ = "/heatwhisper/control/enable";
+    req.args_["model"] = "F750";
+    req.args_["protocol"] = "0";
+    req.args_["firmware"] = HW_FW_VERSION;
+    req.headers_["X-HeatWhisper-Request"] = "1";
+    handler.handleRequest(&req);
+    assert(req.last_code_ == 200);
+  }
+
+  stop.store(true);
+  loop_thread.join();
+  printf("multithreaded picker harness ok\n");
+  return 0;
+}
+"""
+    with tempfile.TemporaryDirectory() as td:
+        for rel, content in STUBS.items():
+            path = os.path.join(td, rel)
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, "w") as fh:
+                fh.write(content)
+        src = os.path.join(td, "mt_harness.cpp")
+        exe = os.path.join(td, "mt_harness")
+        with open(src, "w") as fh:
+            fh.write(mt_harness)
+        proc = subprocess.run(
+            ["g++", "-std=c++17", "-Wall", "-Werror", "-pthread", "-DUSE_NETWORK", src,
+             "-o", exe, f"-I{td}", f"-I{COMP}"],
+            capture_output=True, text=True)
+        assert proc.returncode == 0, f"compile failed:\n{proc.stderr}"
+        proc = subprocess.run([exe], capture_output=True, text=True, timeout=15)
+        assert proc.returncode == 0, f"harness failed:\n{proc.stdout}\n{proc.stderr}"
+        assert "multithreaded picker harness ok" in proc.stdout

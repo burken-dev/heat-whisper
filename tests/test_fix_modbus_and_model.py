@@ -84,10 +84,10 @@ def test_accessory_version_0xee_replies_for_modbus_and_peer():
     on_frame = src.split("void HeatWhisperComponent::on_frame_")[1].split("void HeatWhisperComponent::set_poll_registers")[0]
     assert "f[3] == 0xEE" in on_frame and "kModbus40Addr" in on_frame
     assert "peer_" not in on_frame
-    assert "nibe::build_rmu_version(r)" in on_frame
-    # Checksum of C0 EE 03 EE 03 01 is 0xC1
-    c = 0xC0 ^ 0xEE ^ 0x03 ^ 0xEE ^ 0x03 ^ 0x01
-    assert c == 0xC1
+    assert "nibe::build_modbus40_version(r)" in on_frame
+    # Checksum of C0 EE 03 0A 00 01 is 0x26
+    c = 0xC0 ^ 0xEE ^ 0x03 ^ 0x0A ^ 0x00 ^ 0x01
+    assert c == 0x26
 
 
 def test_modbus_empty_read_replies_c0_69_00_a9():

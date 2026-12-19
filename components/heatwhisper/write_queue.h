@@ -89,10 +89,7 @@ class WriteQueue {
   const WriteRequest &front() const { return pending_.front(); }
 
   void pop_sent() {
-    if (pending_.empty()) return;
-    WriteRequest w = pending_.front();
-    pending_.pop_front();
-    if (w.dedupe) record_known(w.addr, w.raw);
+    if (!pending_.empty()) pending_.pop_front();
   }
 
   void pop_failed() {

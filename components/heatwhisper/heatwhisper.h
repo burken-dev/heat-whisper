@@ -1,6 +1,7 @@
 // components/heatwhisper/heatwhisper.h
 #pragma once
 #include "esphome/core/component.h"
+#include "esphome/core/defines.h"
 #include "esphome/core/log.h"
 #include "esphome/components/uart/uart.h"
 #include "esphome/components/sensor/sensor.h"
@@ -11,6 +12,9 @@
 #include "esphome/components/button/button.h"
 #include "esphome/core/preferences.h"
 #include "esphome/core/application.h"
+#ifdef USE_OTA_STATE_LISTENER
+#include "esphome/components/ota/ota_backend.h"
+#endif
 #include "catalog.h"
 #include "bus_health.h"
 #include "control_grant.h"
@@ -20,8 +24,21 @@
 #include "write_status.h"
 #include <atomic>
 #include <deque>
+#include <memory>
 #include <string>
 #include <vector>
+#if defined(USE_ESP32) || defined(HW_TEST_THREADS)
+#define HW_USE_THREAD_DISPATCH 1
+#include <chrono>
+#include <condition_variable>
+#include <mutex>
+#ifdef USE_ESP32
+#include <freertos/FreeRTOS.h>
+#include <freertos/task.h>
+#else
+#include <thread>
+#endif
+#endif
 // Firmware identity baked by codegen (git describe); "dev" when unknown.
 #ifndef HW_FW_VERSION
 #define HW_FW_VERSION "dev"
@@ -116,13 +133,66 @@ static constexpr uint32_t kOtaUploadStallTimeoutMs = 15000;
 static constexpr uint32_t kOtaRebootDelayMs = 500;
 static constexpr uint32_t kModelDetectRebootDelayMs = 2000;
 static_assert(kMaxSelectionSlots == HW_MAX_SELECTION, "selection slots match catalog cap");
-class HeatWhisperComponent : public esphome::Component, public esphome::uart::UARTDevice {
+struct PickerSnapshot {
+  const HwModel *active_model{nullptr};
+  bool model_known{false};
+  bool model_reboot_required{false};
+  bool modbus{false};
+  bool modbus40_seen{false};
+  bool experimental_models{false};
+  bool model_empty{true};
+  SecurityMode security_mode{SecurityMode::UNCLAIMED};
+  bool picker_unlocked{false};
+  bool control_pending_reboot{false};
+  bool bus_healthy{false};
+  WriteStatus write_status{WriteStatus::NONE};
+  bool ota_upload_supported{false};
+  bool ota_upload_unlocked{false};
+  HeatWhisperSelection saved_sel{};
+  bool has_saved_sel{false};
+};
+
+struct PickerCommand {
+  enum Type : uint8_t { SAVE_SELECTION = 0, SAVE_MODE, ENABLE_CONTROL, DISABLE_CONTROL, RESET_ALARM };
+  Type type{SAVE_SELECTION};
+  uint16_t addrs[HW_MAX_SELECTION]{};
+  uint16_t count{0};
+  uint64_t ro_mask{0};
+  std::string mode;
+  std::string model;
+  uint8_t protocol{0};
+  std::string firmware;
+  bool done{false};
+  int http_status{500};
+  std::string http_body;
+};
+
+class HeatWhisperComponent : public esphome::Component,
+                             public esphome::uart::UARTDevice
+#ifdef USE_OTA_STATE_LISTENER
+                             , public esphome::ota::OTAGlobalStateListener
+#endif
+{
   public:
+#ifdef USE_OTA_STATE_LISTENER
+  void on_ota_global_state(esphome::ota::OTAState state, float progress, uint8_t error,
+                           esphome::ota::OTAComponent *component) override;
+#endif
   // Run after APIServer::setup() (AFTER_WIFI) so runtime Noise PSK is loaded first.
   float get_setup_priority() const override { return esphome::setup_priority::AFTER_WIFI - 10.0f; }
-  void set_protocol_is_modbus(bool m) { modbus_ = m; }
+  void set_protocol_is_modbus(bool m) {
+#ifdef HW_USE_THREAD_DISPATCH
+    std::lock_guard<std::mutex> lk(state_mu_);
+#endif
+    modbus_ = m;
+  }
   void set_modbus_address(uint8_t a) { modbus_addr_ = a; }
-  void set_model(const std::string &m) { model_ = m; }
+  void set_model(const std::string &m) {
+#ifdef HW_USE_THREAD_DISPATCH
+    std::lock_guard<std::mutex> lk(state_mu_);
+#endif
+    model_ = m;
+  }
   void set_flow_control_pin(esphome::GPIOPin *p) { flow_pin_ = p; }
   void set_last_write_register_sensor(esphome::sensor::Sensor *s) { last_write_register_sensor_ = s; }
   void set_last_write_status_sensor(esphome::text_sensor::TextSensor *s) { last_write_status_sensor_ = s; }
@@ -130,34 +200,67 @@ class HeatWhisperComponent : public esphome::Component, public esphome::uart::UA
   void set_poll_registers(const std::vector<uint16_t> &addrs);
   void ensure_polled(uint16_t addr);
   void queue_write(uint16_t addr, int32_t raw, bool dedupe = true) {
-    if (model_reboot_required_) {
-      write_status_.begin(addr, raw, dedupe);
-      write_status_.failed();
+    bool reboot_req = false;
+    {
+#ifdef HW_USE_THREAD_DISPATCH
+      std::lock_guard<std::mutex> lk(state_mu_);
+#endif
+      reboot_req = model_reboot_required_;
+    }
+    if (reboot_req) {
+      {
+#ifdef HW_USE_THREAD_DISPATCH
+        std::lock_guard<std::mutex> lk(state_mu_);
+#endif
+        write_status_.begin(addr, raw, dedupe);
+        write_status_.failed();
+      }
       publish_write_diagnostics_();
       ESP_LOGW("heatwhisper", "Dropping write addr %u: model changed, reboot required", addr);
       return;
     }
     if (!register_write_allowed(addr)) {
-      write_status_.begin(addr, raw, dedupe);
-      write_status_.failed();
+      {
+#ifdef HW_USE_THREAD_DISPATCH
+        std::lock_guard<std::mutex> lk(state_mu_);
+#endif
+        write_status_.begin(addr, raw, dedupe);
+        write_status_.failed();
+      }
       publish_write_diagnostics_();
       ESP_LOGW("heatwhisper", "Dropping write addr %u: control/model/bus policy rejected it", addr);
       return;
     }
     auto res = writes_.enqueue(addr, raw, dedupe, is_modbus_write_in_flight_());
-    if (res == QueueResult::ENQUEUED || res == QueueResult::COALESCED || res == QueueResult::EVICTED_OLDEST)
-      write_status_.begin(addr, raw, dedupe);
+    if (res == QueueResult::ENQUEUED || res == QueueResult::COALESCED || res == QueueResult::EVICTED_OLDEST) {
+#ifdef HW_USE_THREAD_DISPATCH
+      std::lock_guard<std::mutex> lk(state_mu_);
+#endif
+      if (write_status_.status() != WriteStatus::SENT && write_status_.status() != WriteStatus::ACCEPTED) {
+        write_status_.begin(addr, raw, dedupe);
+      }
+    }
     if (res == QueueResult::DROPPED_UNWRITABLE) {
-      write_status_.begin(addr, raw, dedupe);
-      write_status_.failed();
+      {
+#ifdef HW_USE_THREAD_DISPATCH
+        std::lock_guard<std::mutex> lk(state_mu_);
+#endif
+        write_status_.begin(addr, raw, dedupe);
+        write_status_.failed();
+      }
       ESP_LOGW("heatwhisper", "Dropping sub-20000 write addr %u", addr);
     } else if (res == QueueResult::EVICTED_OLDEST) {
       ESP_LOGW("heatwhisper", "Write queue full, dropping oldest");
     } else if (res == QueueResult::SKIPPED_NOOP || res == QueueResult::SKIPPED_DUPE) {
       ESP_LOGD("heatwhisper", "Skipping no-op write addr %u (already %d)", addr, (int) raw);
     } else if (res == QueueResult::CANCELLED) {
-      write_status_.begin(addr, raw, dedupe);
-      write_status_.failed();
+      {
+#ifdef HW_USE_THREAD_DISPATCH
+        std::lock_guard<std::mutex> lk(state_mu_);
+#endif
+        write_status_.begin(addr, raw, dedupe);
+        write_status_.failed();
+      }
       ESP_LOGD("heatwhisper", "Cancelled pending write addr %u (reverted to %d)", addr, (int) raw);
     } else if (res == QueueResult::COALESCED) {
       ESP_LOGD("heatwhisper", "Coalesced pending write addr %u -> %d", addr, (int) raw);
@@ -172,16 +275,51 @@ class HeatWhisperComponent : public esphome::Component, public esphome::uart::UA
   bool save_selection(const uint16_t *addrs, uint16_t n, uint64_t ro_mask = 0);
   bool load_mode(HeatWhisperMode *out);
   bool save_mode(uint8_t mode, const char *model);
-  bool modbus40_seen() const { return modbus40_seen_; }
+  bool modbus40_seen() const {
+#ifdef HW_USE_THREAD_DISPATCH
+    std::lock_guard<std::mutex> lk(state_mu_);
+#endif
+    return modbus40_seen_;
+  }
   void create_entities();
   // Active-model register lookup; falls back to read-only HW_FALLBACK_META.
   const HwMeta *meta_for(uint16_t addr) const;
-  const HwModel *active_model() const { return active_model_; }
-  bool model_known() const { return model_known_; }
-  bool model_reboot_required() const { return model_reboot_required_; }
-  void set_experimental_models(bool enabled) { experimental_models_ = enabled; }
-  bool experimental_models() const { return experimental_models_; }
-  bool model_is_stable() const { return active_model_ != nullptr && active_model_->stable != 0; }
+  const HwModel *active_model() const {
+#ifdef HW_USE_THREAD_DISPATCH
+    std::lock_guard<std::mutex> lk(state_mu_);
+#endif
+    return active_model_;
+  }
+  bool model_known() const {
+#ifdef HW_USE_THREAD_DISPATCH
+    std::lock_guard<std::mutex> lk(state_mu_);
+#endif
+    return model_known_;
+  }
+  bool model_reboot_required() const {
+#ifdef HW_USE_THREAD_DISPATCH
+    std::lock_guard<std::mutex> lk(state_mu_);
+#endif
+    return model_reboot_required_;
+  }
+  void set_experimental_models(bool enabled) {
+#ifdef HW_USE_THREAD_DISPATCH
+    std::lock_guard<std::mutex> lk(state_mu_);
+#endif
+    experimental_models_ = enabled;
+  }
+  bool experimental_models() const {
+#ifdef HW_USE_THREAD_DISPATCH
+    std::lock_guard<std::mutex> lk(state_mu_);
+#endif
+    return experimental_models_;
+  }
+  bool model_is_stable() const {
+#ifdef HW_USE_THREAD_DISPATCH
+    std::lock_guard<std::mutex> lk(state_mu_);
+#endif
+    return active_model_ != nullptr && active_model_->stable != 0;
+  }
   void set_security_profile(SecurityProfile profile) { security_profile_ = profile; }
   SecurityProfile security_profile() const { return security_profile_; }
   bool api_provisioned() const;
@@ -189,10 +327,21 @@ class HeatWhisperComponent : public esphome::Component, public esphome::uart::UA
   SecurityMode security_mode() const;
   const char *security_mode_text() const;
   bool control_enabled() const { return security_mode() == SecurityMode::CONTROL; }
-  bool control_pending_reboot() const { return grant_present_ && grant_.pending_reboot != 0; }
+  bool control_pending_reboot() const {
+#ifdef HW_USE_THREAD_DISPATCH
+    std::lock_guard<std::mutex> lk(state_mu_);
+#endif
+    return grant_present_ && grant_.pending_reboot != 0;
+  }
   bool enable_control(const std::string &model, uint8_t protocol, const std::string &firmware_confirmation);
   bool disable_control();
-  bool picker_unlocked() const { return picker_unlocked_ && api_provisioned(); }
+  bool picker_unlocked() const {
+    if (!api_provisioned()) return false;
+#ifdef HW_USE_THREAD_DISPATCH
+    std::lock_guard<std::mutex> lk(state_mu_);
+#endif
+    return picker_unlocked_;
+  }
   void set_picker_unlocked(bool unlocked);
   bool ota_upload_supported() const;
   bool ota_upload_unlocked() const {
@@ -200,22 +349,44 @@ class HeatWhisperComponent : public esphome::Component, public esphome::uart::UA
   }
   void set_ota_upload_unlocked(bool unlocked);
   void request_ota_relock() { ota_relock_pending_.store(true); }
+  void arm_ota_alarm_reset();
   void schedule_ota_reboot();
   void invalidate_control_grant() const;
   void revoke_control_grant();
   bool register_write_allowed(uint16_t addr) const;
   bool request_alarm_reset();
   bool bus_healthy() const;
-  bool bus_seen() const { return bus_health_.seen(); }
+  bool bus_seen() const {
+#ifdef HW_USE_THREAD_DISPATCH
+    std::lock_guard<std::mutex> lk(state_mu_);
+#endif
+    return bus_health_.seen();
+  }
   uint32_t bus_age_ms() const;
   const char *write_status_text() const;
+  static const char *write_status_to_text_(WriteStatus st);
   uint16_t last_write_addr() const;
   virtual void on_value(uint16_t addr, float v);  // fans out to entities (Task 5)
   const std::string &get_model() const { return model_; }
-  bool is_modbus() const { return modbus_; }
+  bool is_modbus() const {
+#ifdef HW_USE_THREAD_DISPATCH
+    std::lock_guard<std::mutex> lk(state_mu_);
+#endif
+    return modbus_;
+  }
+  void snapshot_for_picker(PickerSnapshot *out) const;
+  bool dispatch_picker_command(std::shared_ptr<PickerCommand> cmd);
   void loop() override;
   static uint16_t crc16_modbus(const uint8_t *d, size_t n);
  protected:
+  static const HwMeta *meta_for_model_(const HwModel *am, uint16_t addr);
+  void sync_preferences_() const;
+  void refresh_saved_selection_();
+  void capture_loop_thread_();
+  bool is_loop_thread_() const;
+  void process_pending_picker_command_();
+  void execute_picker_command_(PickerCommand *cmd);
+  SecurityMode compute_security_mode_no_nvs_locked_(bool provisioned) const;
   bool activate_model_(const std::string &model);
   void load_grant_();
   void apply_runtime_mode_();
@@ -235,9 +406,10 @@ class HeatWhisperComponent : public esphome::Component, public esphome::uart::UA
   bool modbus_{false};
   uint32_t last_poll_{0};
   uint8_t retry_{0};
+  void push_priority_poll_(uint16_t addr);
   std::vector<uint16_t> polled_;
   size_t poll_idx_{0};
-  uint16_t priority_read_addr_{0};
+  std::deque<uint16_t> priority_polls_;
   uint16_t pending_addr_{0};
   uint8_t pending_fc_{0};
   uint8_t pending_cnt_{0};
@@ -286,6 +458,21 @@ class HeatWhisperComponent : public esphome::Component, public esphome::uart::UA
   std::vector<HeatWhisperNumber *> numbers_;
   std::vector<HeatWhisperSelect *> selects_;
   std::vector<HeatWhisperSwitch *> switches_;
+  HeatWhisperSelection saved_sel_{};
+  bool has_saved_sel_{false};
+#ifdef HW_USE_THREAD_DISPATCH
+  mutable std::mutex state_mu_;
+  std::mutex cmd_mu_;
+  std::condition_variable cmd_done_cv_;
+  std::condition_variable cmd_busy_cv_;
+  std::shared_ptr<PickerCommand> pending_cmd_;
+  bool cmd_in_progress_{false};
+#ifdef USE_ESP32
+  TaskHandle_t loop_task_{nullptr};
+#else
+  std::thread::id loop_thread_id_{};
+#endif
+#endif
 };
 }  // namespace heatwhisper
 }  // namespace esphome

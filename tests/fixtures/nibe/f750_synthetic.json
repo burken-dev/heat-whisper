@@ -94,7 +94,7 @@
       "raw": "5C 00 20 EE 00 CE",
       "expected": {
         "status": "FRAME_OK",
-        "tx_hex": "C0 EE 03 EE 03 01 C1"
+        "tx_hex": "C0 EE 03 0A 00 01 26"
       }
     },
     {

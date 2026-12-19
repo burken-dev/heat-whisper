@@ -13,6 +13,7 @@ NIBE_H = os.path.join(REPO, "components", "heatwhisper", "nibe.h")
 HARNESS = r"""
 #include "nibe.h"
 #include <cassert>
+#include <cmath>
 #include <cstdio>
 #include <cstring>
 using namespace esphome::heatwhisper::nibe;
@@ -40,10 +41,35 @@ int main() {
   assert(parse_model(vvm, sizeof(vvm)) == "VVM500");
   uint8_t f750[] = {0x5C,0x00,0x20,0x6D,0x08,0x00,0x01,0x02,0x46,0x37,0x35,0x30,0x20,0x12};
   assert(parse_model(f750, sizeof(f750)) == "F750");
-  // RMU fixed replies (backend.js:283,293)
-  uint8_t rver[7], expver[] = {0xC0,0xEE,0x03,0xEE,0x03,0x01,0xC1};
-  build_rmu_version(rver);
+  // MODBUS40 v10 accessory version reply (0x0A, 0x00, 0x01)
+  uint8_t rver[7], expver[] = {0xC0,0xEE,0x03,0x0A,0x00,0x01,0x26};
+  build_modbus40_version(rver);
   assert(memcmp(rver, expver, 7) == 0);
+  // extract_frame: 5C 5C 5C 5C across two slots (val1_hi=0x5C + reg 40028=0x9C5C)
+  {
+    // Unescaped: [5C 00 20 68 08 | 44 9C 00 5C | 5C 9C 7B 00 | CHK]
+    // Wire:      [5C 00 20 68 0A | 44 9C 00 5C 5C | 5C 5C 9C 7B 00 | CHK]
+    std::deque<uint8_t> rx4 = {0x5C, 0x00, 0x20, 0x68, 0x0A,
+                               0x44, 0x9C, 0x00, 0x5C, 0x5C,
+                               0x5C, 0x5C, 0x9C, 0x7B, 0x00, 0x00};
+    rx4.back() = calc_crc_5c(std::vector<uint8_t>(rx4.begin(), rx4.end()).data());
+    std::vector<uint8_t> out4;
+    assert(extract_frame(rx4, &out4) == FrameStatus::FRAME_OK);
+    assert(out4.size() == 14 && out4[4] == 8);
+    SimpleRegMeta m1{1, 2, 0, 0};
+    float v40004 = -1.0f, v40028 = -1.0f;
+    int hits4 = 0;
+    assert(decode_data_frame(out4.data(), (uint8_t) out4.size(),
+                             [&](uint16_t a) -> const SimpleRegMeta * {
+                               return (a == 40004 || a == 40028) ? &m1 : nullptr;
+                             },
+                             [&](uint16_t a, float v) {
+                               hits4++;
+                               if (a == 40004) v40004 = v;
+                               if (a == 40028) v40028 = v;
+                             }));
+    assert(hits4 == 2 && v40004 == 23552.0f && v40028 == 123.0f);
+  }
   // extract_frame: fused 0x06 + 5C 5C escape + C5 CRC + bad CRC + truncated
   {
     std::deque<uint8_t> rx = {0x06, 0x5C, 0x00, 0x20, 0x68, 0x05, 0x44, 0x9C, 0x5C, 0x5C, 0x00, 0x95};
@@ -66,6 +92,37 @@ int main() {
     std::deque<uint8_t> overlen = {0x5C, 0x00, 0x20, 0x68, 0x81, 0x00};
     uint8_t blen = 0;
     assert(extract_frame(overlen, &out, &blen) == FrameStatus::BAD_LEN && blen == 0x81);
+  }
+  // s8 -128 (0x80) sign-extension boundary + s16 0x8000 & s32 0x80000000 unconnected sensor sentinels
+  {
+    SimpleRegMeta ms8{1, 1, 0, 0};
+    uint8_t f_s8[] = {0x5C, 0x00, 0x20, 0x6A, 0x04, 0xA3, 0xB7, 0x80, 0x00, 0x00};
+    f_s8[9] = calc_crc_5c(f_s8);
+    float got_s8 = 0;
+    assert(decode_data_frame(f_s8, sizeof(f_s8),
+                             [&](uint16_t a) { return a == 47011 ? &ms8 : nullptr; },
+                             [&](uint16_t, float v) { got_s8 = v; }));
+    assert(got_s8 == -128.0f);
+
+    SimpleRegMeta m40033{10, 3, 0, 0};
+    uint8_t f_bt50[] = {0x5C, 0x00, 0x20, 0x6A, 0x04, 0x61, 0x9C, 0x00, 0x80, 0x00};
+    f_bt50[9] = calc_crc_5c(f_bt50);
+    bool called = false;
+    float got_bt50 = 0.0f;
+    bool dec = decode_data_frame(f_bt50, sizeof(f_bt50),
+                                 [&](uint16_t a) { return a == 40033 ? &m40033 : nullptr; },
+                                 [&](uint16_t, float v) { called = true; got_bt50 = v; });
+    assert(dec && called && std::isnan(got_bt50));
+
+    SimpleRegMeta m_s32{10, 5, 0, 0};
+    uint8_t f_s32[] = {0x5C, 0x00, 0x20, 0x6A, 0x06, 0xEC, 0x9F, 0x00, 0x80, 0x00, 0x00, 0x00};
+    f_s32[11] = calc_crc_5c(f_s32);
+    bool called32 = false;
+    float got_s32 = 0.0f;
+    bool dec32 = decode_data_frame(f_s32, sizeof(f_s32),
+                                   [&](uint16_t a) { return a == 40940 ? &m_s32 : nullptr; },
+                                   [&](uint16_t, float v) { called32 = true; got_s32 = v; });
+    assert(dec32 && called32 && std::isnan(got_s32));
   }
   printf("nibe harness ok\n");
   return 0;
@@ -111,5 +168,5 @@ def test_heatwhisper_delegates_to_nibe():
     assert "calc_crc_5c" in nibe_src
     for sym in ("nibe::encode_poll",
                 "nibe::encode_write", "nibe::parse_model", "nibe::is_writable",
-                "nibe::build_rmu_version", "nibe::extract_frame", "nibe::decode_data_frame"):
+                "nibe::build_modbus40_version", "nibe::extract_frame", "nibe::decode_data_frame"):
         assert sym in (h + cpp + wq), f"heatwhisper must delegate to {sym}"

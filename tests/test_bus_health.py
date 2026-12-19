@@ -102,6 +102,21 @@ class ThrottleFilter : public Filter {
     uint32_t min_ms_;
     uint32_t last_input_{0};
 };
+class ThrottleWithPriorityNanFilter : public Filter {
+  public:
+    explicit ThrottleWithPriorityNanFilter(uint32_t min_ms) : min_ms_(min_ms) {}
+    bool apply(float &value) override {
+      uint32_t now = millis();
+      if (last_input_ == 0 || now - last_input_ >= min_ms_ || std::isnan(value)) {
+        last_input_ = now;
+        return true;
+      }
+      return false;
+    }
+  private:
+    uint32_t min_ms_;
+    uint32_t last_input_{0};
+};
 class HeartbeatFilter : public Filter {
   public:
     explicit HeartbeatFilter(uint32_t) {}
@@ -278,7 +293,10 @@ int main() {
     assert(!hw.bus_seen());
     assert(!hw.bus_healthy());
     assert(!hw.sensors_.empty());
-    for (auto *sensor : hw.sensors_) assert(sensor->filter_count() == 2);
+    for (auto *sensor : hw.sensors_) {
+      const auto *m = hw.meta_for(sensor->get_register());
+      assert(sensor->filter_count() == ((m && m->factor > 1) ? 2u : 1u));
+    }
     hw.loop();
     assert(stub_warning_count == 0);  // cold bus is not a fresh-to-stale transition
 
@@ -493,6 +511,69 @@ int main() {
     hw.on_frame_(slot.data(), (uint8_t) slot.size());
     assert(stub_tx_bytes.size() == 1 && stub_tx_bytes[0] == 0x06);
     assert(hw.writes_.empty());
+  }
+
+  // Discrete sensors (factor <= 1) are unthrottled so 45001 Alarm 0 -> 251 within 60s
+  // is never swallowed; analog sensors throttle before delta and pass 0.1C & 0.01kW steps;
+  // unconnected BT50 sentinel (0x8000) publishes NAN without breaking bus_healthy().
+  {
+    reset_all();
+    TestHW hw;
+    hw.set_model("F750");
+    hw.setup();
+
+    auto *alarm = sensor_for(hw, 45001);
+    auto *outdoor = sensor_for(hw, 40004);
+    auto *add_pwr = sensor_for(hw, 43084);
+    auto *room = sensor_for(hw, 40033);
+    assert(alarm && outdoor && add_pwr && room);
+
+    stub_millis = 5000;
+    hw.on_value(45001, 0.0f);
+    assert(alarm->state == 0.0f);
+    stub_millis = 10000;
+    hw.on_value(45001, 251.0f);
+    assert(alarm->state == 251.0f);  // immediate, not swallowed
+
+    stub_millis = 5000;
+    hw.on_value(40004, 20.0f);
+    assert(outdoor->state == 20.0f);
+    stub_millis = 15000;
+    hw.on_value(40004, 25.0f);  // throttled: must NOT poison DeltaFilter::last_value_
+    assert(outdoor->state == 20.0f);
+    stub_millis = 66000;
+    hw.on_value(40004, 25.0f);
+    assert(outdoor->state == 25.0f);  // publishes once 60s throttle opens
+    stub_millis = 130000;
+    hw.on_value(40004, 25.1f);
+    assert(outdoor->state > 25.05f && outdoor->state < 25.15f);
+
+    // 20.0f -> 20.1f has float32 diff 0.0999985f < 0.1f; must pass 0.04f delta
+    stub_millis = 200000;
+    hw.on_value(40004, 20.0f);
+    assert(outdoor->state == 20.0f);
+    stub_millis = 270000;
+    hw.on_value(40004, 20.1f);
+    assert(outdoor->state > 20.05f && outdoor->state < 20.15f);
+
+    // 43084 factor=100: 0.00 -> 0.05 kW must pass
+    stub_millis = 5000;
+    hw.on_value(43084, 0.0f);
+    assert(add_pwr->state == 0.0f);
+    stub_millis = 70000;
+    hw.on_value(43084, 0.05f);
+    assert(add_pwr->state > 0.049f && add_pwr->state < 0.051f);
+
+    // 40033 unconnected sensor sentinel 0x8000 -> NAN while bus stays healthy
+    stub_millis = 80000;
+    hw.on_value(40033, 21.5f);
+    assert(room->state == 21.5f);
+    stub_millis = 85000;
+    auto f_bt50 = data_frame(40033, 0x8000);
+    hw.on_frame_(f_bt50.data(), (uint8_t) f_bt50.size());
+    assert(hw.bus_healthy());
+    assert(hw.bus_age_ms() == 0);
+    assert(std::isnan(room->state));
   }
 
   printf("bus component harness ok\n");

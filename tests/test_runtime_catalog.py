@@ -93,6 +93,7 @@ class ESPPreferenceObject {
 class ESPPreferences {
  public:
   template <typename T> ESPPreferenceObject make_preference(uint32_t, bool) { return {}; }
+  bool sync() { return true; }
 };
 inline ESPPreferences stub_preferences;
 inline ESPPreferences *global_preferences = &stub_preferences;
@@ -171,6 +172,10 @@ class DeltaFilter : public Filter {
 class ThrottleFilter : public Filter {
  public:
   explicit ThrottleFilter(uint32_t) {}
+};
+class ThrottleWithPriorityNanFilter : public Filter {
+ public:
+  explicit ThrottleWithPriorityNanFilter(uint32_t) {}
 };
 class HeartbeatFilter : public Filter {
  public:
@@ -273,6 +278,7 @@ class Application {
   void register_select(select::Select *, const char *title, uint32_t, uint32_t) { selects.push_back(title); }
   void register_button(button::Button *button, const char *, uint32_t, uint32_t) { buttons.push_back(button); }
   void safe_reboot() { reboot_count++; }
+  void wake_loop_threadsafe() {}
 };
 inline Application App;
 }  // namespace esphome

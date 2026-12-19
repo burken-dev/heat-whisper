@@ -12,8 +12,10 @@ def test_factory_sensors_carry_stock_filters_without_heartbeat():
     # Stale telemetry is invalidated explicitly; never republish it on a timer.
     body = CPP.split("void HeatWhisperComponent::create_entities")[1].split("void HeatWhisperComponent::setup")[0]
     assert "set_filters" in body
-    assert "DeltaFilter(0.1f, 0.0f, std::numeric_limits<float>::infinity(), 0.0f)" in body
-    assert "ThrottleFilter(60000)" in body
+    assert "ThrottleWithPriorityNanFilter(60000)" in body
+    assert "DeltaFilter(0.4f / (float) meta->factor" in body
+    assert "DeltaFilter(0.5f" in body
+    assert body.index("ThrottleWithPriorityNanFilter(60000)") < body.index("DeltaFilter(0.4f / (float) meta->factor")
     assert "HeartbeatFilter" not in body
     assert 'cg.add_define("USE_SENSOR_FILTER")' in INIT
 

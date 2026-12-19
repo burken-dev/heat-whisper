@@ -4,7 +4,9 @@
 // heatwhisper.{h,cpp} so behavior is identical.
 #pragma once
 #include <algorithm>
+#include <cmath>
 #include <deque>
+#include <limits>
 #include <stddef.h>
 #include <stdint.h>
 #include <string>
@@ -70,15 +72,15 @@ inline std::string parse_model(const uint8_t *f, size_t n) {
   }
   return model;
 }
-// MODBUS40 accessory version reply (bytes cf. reference-project/backend.js:293).
-inline void build_rmu_version(uint8_t out[7]) {
+// MODBUS40 v10 accessory version reply on 0x20 0xEE (version=10, slave_addr=1).
+inline void build_modbus40_version(uint8_t out[7]) {
   out[0] = 0xC0;
   out[1] = 0xEE;
   out[2] = 0x03;
-  out[3] = 0xEE;
-  out[4] = 0x03;
+  out[3] = 0x0A;
+  out[4] = 0x00;
   out[5] = 0x01;
-  out[6] = calc_crc_c0(out);  // == 0xC1
+  out[6] = calc_crc_c0(out);  // == 0x26
 }
 
 enum class FrameStatus : uint8_t { NEED_MORE = 0, FRAME_OK, BAD_LEN, BAD_CRC };
@@ -123,7 +125,6 @@ inline FrameStatus extract_frame(std::deque<uint8_t> &rx, std::vector<uint8_t> *
       if (f[i] == 0x5C && f[i + 1] == 0x5C) {
         f.erase(f.begin() + i);
         f[4]--;
-        continue;
       }
       i++;
     }
@@ -140,6 +141,12 @@ struct SimpleRegMeta {
   int32_t min{0};
   int32_t max{0};
 };
+
+// NIBE hardware sentinel for unconnected/invalid signed probes (e.g. BT50 40033 = -3276.8°C).
+inline bool is_unconnected_sentinel(uint8_t size_code, uint32_t raw_bits) {
+  return (size_code == 3 && (raw_bits & 0xFFFFu) == 0x8000u) ||
+         (size_code == 5 && raw_bits == 0x80000000u);
+}
 
 // Decode NIBE 0x68/0x6A/0x62 payload entries using caller-supplied metadata lookup.
 template <typename LookupFn, typename EmitFn>
@@ -159,9 +166,15 @@ inline bool decode_data_frame(const uint8_t *f, uint8_t n, LookupFn lookup_meta,
     float v;
     if (!wide) {
       uint16_t w = (uint16_t)(f[i + 2] | ((uint16_t) f[i + 3] << 8));
+      if (is_unconnected_sentinel(reg->size, w)) {
+        i += need;
+        emit(addr, std::numeric_limits<float>::quiet_NaN());
+        decoded = true;
+        continue;
+      }
       int32_t raw = w;
       if (reg->size == 1) {  // s8 fixup matches reference
-        if (raw > 128 && raw < 32768) raw -= 256;
+        if (raw >= 128 && raw < 32768) raw -= 256;
         else if (raw >= 32768) raw -= 65536;
       } else if (reg->size == 3) {  // s16
         if (w >= 32768) raw -= 65536;
@@ -173,6 +186,12 @@ inline bool decode_data_frame(const uint8_t *f, uint8_t n, LookupFn lookup_meta,
              ((uint32_t) f[i + 7] << 24))
           : ((uint32_t) f[i + 4] | ((uint32_t) f[i + 5] << 8) | ((uint32_t) f[i + 2] << 16) |
              ((uint32_t) f[i + 3] << 24));
+      if (is_unconnected_sentinel(reg->size, u)) {
+        i += need;
+        emit(addr, std::numeric_limits<float>::quiet_NaN());
+        decoded = true;
+        continue;
+      }
       v = (reg->size == 5)
           ? (reg->factor ? (float) (int32_t) u / reg->factor : (float) (int32_t) u)
           : (reg->factor ? (float) u / reg->factor : (float) u);

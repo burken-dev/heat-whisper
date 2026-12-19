@@ -315,3 +315,5 @@ def test_picker_ro_checkbox_gated_on_control():
     assert "security_mode" in ro and "control" in ro, "ro gate must check control state"
     assert "Enable Heat Pump Control" in html
     assert "Writable needs control" in html
+    assert "!(curMeta&&curMeta.security_mode==='control')||!!r.uncl" in html
+    assert "PO.disabled=!(j.security_mode==='control')" in html

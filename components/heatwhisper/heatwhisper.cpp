@@ -16,28 +16,38 @@
 #include <cstdlib>
 #include <cstring>
 #include <limits>
+#ifdef HW_USE_THREAD_DISPATCH
+#define HW_STATE_LOCK() std::lock_guard<std::mutex> hw_state_lock_(this->state_mu_)
+#else
+#define HW_STATE_LOCK() ((void) 0)
+#endif
 namespace esphome {
 namespace heatwhisper {
 static const uint32_t HW_SEL_TYPE = 0x6E696273UL;     // v1 legacy (108B): read fallback for OTA migration
 static const uint32_t HW_SEL_V2_TYPE = 0x6E696274UL;  // v2 (116B): includes per-slot ro_mask
+void HeatWhisperComponent::sync_preferences_() const {
+  if (global_preferences != nullptr) global_preferences->sync();
+}
 // Active-model selection: known names pin that model's sorted array; anything
 // else (unknown/empty) falls back to read-only HW_FALLBACK_META.
 bool HeatWhisperComponent::activate_model_(const std::string &model) {
   for (uint8_t i = 0; i < HW_MODELS_N; i++) {
     if (model == HW_MODELS[i].name) {
+      HW_STATE_LOCK();
       active_model_ = &HW_MODELS[i];
       model_known_ = true;
       return true;
     }
   }
+  HW_STATE_LOCK();
   active_model_ = nullptr;
   model_known_ = false;
   return false;
 }
-const HwMeta *HeatWhisperComponent::meta_for(uint16_t addr) const {
-  if (active_model_ != nullptr) {
-    const uint16_t *idxs = active_model_->meta_idx;
-    uint16_t n = active_model_->meta_n;
+const HwMeta *HeatWhisperComponent::meta_for_model_(const HwModel *am, uint16_t addr) {
+  if (am != nullptr) {
+    const uint16_t *idxs = am->meta_idx;
+    uint16_t n = am->meta_n;
     auto it = std::lower_bound(idxs, idxs + n, addr,
                                [](uint16_t idx, uint16_t a) { return HW_META_POOL[idx].addr < a; });
     return (it != idxs + n && HW_META_POOL[*it].addr == addr) ? &HW_META_POOL[*it] : nullptr;
@@ -45,6 +55,14 @@ const HwMeta *HeatWhisperComponent::meta_for(uint16_t addr) const {
   auto it = std::lower_bound(HW_FALLBACK_META, HW_FALLBACK_META + HW_FALLBACK_META_N, addr,
                              [](const HwMeta &m, uint16_t a) { return m.addr < a; });
   return (it != HW_FALLBACK_META + HW_FALLBACK_META_N && it->addr == addr) ? it : nullptr;
+}
+const HwMeta *HeatWhisperComponent::meta_for(uint16_t addr) const {
+  const HwModel *am = nullptr;
+  {
+    HW_STATE_LOCK();
+    am = active_model_;
+  }
+  return meta_for_model_(am, addr);
 }
 bool HeatWhisperComponent::load_selection(HeatWhisperSelection *out) {
   if (out == nullptr) return false;
@@ -93,7 +111,22 @@ bool HeatWhisperComponent::save_selection(const uint16_t *addrs, uint16_t n, uin
   s.set_ro_mask(ro_mask);
   if (n) memcpy(s.addrs, addrs, n * sizeof(uint16_t));
   ESPPreferenceObject pref = global_preferences->make_preference<HeatWhisperSelection>(HW_SEL_V2_TYPE, true);
-  return pref.save(&s);
+  if (!pref.save(&s)) return false;
+  sync_preferences_();
+  {
+    HW_STATE_LOCK();
+    saved_sel_ = s;
+    has_saved_sel_ = true;
+  }
+  return true;
+}
+void HeatWhisperComponent::refresh_saved_selection_() {
+  HeatWhisperSelection sel{};
+  bool has = load_selection(&sel);
+  HW_STATE_LOCK();
+  has_saved_sel_ = has;
+  if (has) saved_sel_ = sel;
+  else saved_sel_ = HeatWhisperSelection{};
 }
 static const uint32_t HW_GRANT_TYPE = 0x68776367UL;  // "hwcg": control grant only, never mode
 static const uint32_t HW_MODE_TYPE = 0x68776D6FUL;  // keep: runtime mode survives OTA
@@ -118,7 +151,9 @@ bool HeatWhisperComponent::save_mode(uint8_t mode, const char *model) {
   m.mode = mode;
   strncpy(m.model, model, sizeof(m.model) - 1);
   ESPPreferenceObject pref = global_preferences->make_preference<HeatWhisperMode>(HW_MODE_TYPE, true);
-  return pref.save(&m);
+  if (!pref.save(&m)) return false;
+  sync_preferences_();
+  return true;
 }
 
 bool HeatWhisperComponent::api_provisioned() const {
@@ -142,19 +177,28 @@ const char *HeatWhisperComponent::security_mode_text() const {
 
 void HeatWhisperComponent::set_picker_unlocked(bool unlocked) {
   if (unlocked && !api_provisioned()) {
-    picker_unlocked_ = false;
+    {
+      HW_STATE_LOCK();
+      picker_unlocked_ = false;
+    }
     ESP_LOGW("heatwhisper", "Cannot unlock register picker before Home Assistant provisions an API encryption key");
     if (picker_unlock_switch_ != nullptr) picker_unlock_switch_->publish_state(false);
     return;
   }
-  picker_unlocked_ = unlocked;
-  if (unlocked) picker_unlock_ms_ = millis();
-  if (picker_unlock_switch_ != nullptr) picker_unlock_switch_->publish_state(picker_unlocked_);
+  {
+    HW_STATE_LOCK();
+    picker_unlocked_ = unlocked;
+    if (unlocked) picker_unlock_ms_ = millis();
+  }
+  if (picker_unlock_switch_ != nullptr) picker_unlock_switch_->publish_state(unlocked);
 }
 
 void HeatWhisperComponent::load_grant_() {
-  grant_present_ = false;
-  grant_ = ControlGrant{};
+  {
+    HW_STATE_LOCK();
+    grant_present_ = false;
+    grant_ = ControlGrant{};
+  }
   ESPPreferenceObject pref = global_preferences->make_preference<ControlGrant>(HW_GRANT_TYPE, true);
   ControlGrant stored{};
   bool loaded = pref.load(&stored);
@@ -170,67 +214,113 @@ void HeatWhisperComponent::load_grant_() {
   if (stored.pending_reboot != 0) {
     stored.pending_reboot = 0;  // the boot after explicit enablement consumes the flag
     pref.save(&stored);
+    sync_preferences_();
   }
-  grant_ = stored;
-  grant_present_ = true;
+  const HwModel *am = nullptr;
+  {
+    HW_STATE_LOCK();
+    grant_ = stored;
+    grant_present_ = true;
+    am = active_model_;
+  }
   // Unknown autodetect models may still announce after boot; validate known
   // model/protocol bindings now, otherwise leave the grant for that announcement.
-  if (active_model_ != nullptr) (void) security_mode();
+  if (am != nullptr) (void) security_mode();
 }
 
 void HeatWhisperComponent::invalidate_control_grant() const {
-  grant_present_ = false;
-  grant_ = ControlGrant{};
+  {
+    HW_STATE_LOCK();
+    grant_present_ = false;
+    grant_ = ControlGrant{};
+  }
   ControlGrant cleared{};
   cleared.version = 0;  // invalid on the next load; ESPHome preferences have no erase API
   ESPPreferenceObject pref = global_preferences->make_preference<ControlGrant>(HW_GRANT_TYPE, true);
   pref.save(&cleared);
+  sync_preferences_();
 }
 
 void HeatWhisperComponent::revoke_control_grant() {
   invalidate_control_grant();
-  while (!writes_.empty()) {
-    write_status_.begin(writes_.front().addr, writes_.front().raw, writes_.front().dedupe);
-    writes_.pop_failed();
-    write_status_.failed();
+  {
+    HW_STATE_LOCK();
+    while (!writes_.empty()) {
+      write_status_.begin(writes_.front().addr, writes_.front().raw, writes_.front().dedupe);
+      writes_.pop_failed();
+      write_status_.failed();
+    }
   }
   publish_write_diagnostics_();
 }
 
-SecurityMode HeatWhisperComponent::security_mode() const {
-  if (!api_provisioned()) {
-    if (grant_present_) invalidate_control_grant();
-    return SecurityMode::UNCLAIMED;
-  }
+SecurityMode HeatWhisperComponent::compute_security_mode_no_nvs_locked_(bool provisioned) const {
+  if (!provisioned) return SecurityMode::UNCLAIMED;
   if (!grant_present_) return SecurityMode::CLAIMED;
-  if (!grant_valid(&grant_)) {
-    invalidate_control_grant();
-    return SecurityMode::CLAIMED;
-  }
+  if (!grant_valid(&grant_)) return SecurityMode::CLAIMED;
   bool protocol_matches = grant_.protocol == (modbus_ ? 1u : 0u);
-  if (!protocol_matches) {
-    invalidate_control_grant();
-    return SecurityMode::CLAIMED;
-  }
-  // Autodetect may not have announced yet after OTA. Stay read-only without
-  // destroying a grant that the forthcoming announcement can still confirm.
+  if (!protocol_matches) return SecurityMode::CLAIMED;
   if (active_model_ == nullptr) return SecurityMode::CLAIMED;
   bool model_matches = strcmp(active_model_->name, grant_.confirmed_model) == 0;
-  if (!model_matches) {
-    invalidate_control_grant();
-    return SecurityMode::CLAIMED;
-  }
+  if (!model_matches) return SecurityMode::CLAIMED;
   return effective_mode(true, &grant_, model_matches, protocol_matches);
+}
+
+SecurityMode HeatWhisperComponent::security_mode() const {
+  bool provisioned = api_provisioned();
+  bool should_invalidate = false;
+  SecurityMode result = SecurityMode::CLAIMED;
+  {
+    HW_STATE_LOCK();
+    if (!provisioned) {
+      should_invalidate = grant_present_;
+      result = SecurityMode::UNCLAIMED;
+    } else if (!grant_present_) {
+      result = SecurityMode::CLAIMED;
+    } else if (!grant_valid(&grant_)) {
+      should_invalidate = true;
+      result = SecurityMode::CLAIMED;
+    } else {
+      bool protocol_matches = grant_.protocol == (modbus_ ? 1u : 0u);
+      if (!protocol_matches) {
+        should_invalidate = true;
+        result = SecurityMode::CLAIMED;
+      } else if (active_model_ == nullptr) {
+        // Autodetect may not have announced yet after OTA. Stay read-only without
+        // destroying a grant that the forthcoming announcement can still confirm.
+        result = SecurityMode::CLAIMED;
+      } else {
+        bool model_matches = strcmp(active_model_->name, grant_.confirmed_model) == 0;
+        if (!model_matches) {
+          should_invalidate = true;
+          result = SecurityMode::CLAIMED;
+        } else {
+          result = effective_mode(true, &grant_, model_matches, protocol_matches);
+        }
+      }
+    }
+  }
+  if (should_invalidate) invalidate_control_grant();
+  return result;
 }
 
 bool HeatWhisperComponent::enable_control(const std::string &model, uint8_t protocol,
                                           const std::string &firmware_confirmation) {
   if (!api_provisioned()) return false;
-  if (model_reboot_required_) return false;
-  if (!model_known_ || active_model_ == nullptr || model != active_model_->name) return false;
-  if (model.size() >= sizeof(grant_.confirmed_model)) return false;
-  if (protocol != (modbus_ ? 1u : 0u)) return false;
   if (firmware_confirmation != HW_FW_VERSION) return false;
+  bool reboot_req = false, known = false, modbus_flag = false;
+  const HwModel *am = nullptr;
+  {
+    HW_STATE_LOCK();
+    reboot_req = model_reboot_required_;
+    known = model_known_;
+    am = active_model_;
+    modbus_flag = modbus_;
+  }
+  if (reboot_req) return false;
+  if (!known || am == nullptr || model != am->name) return false;
+  if (model.size() >= sizeof(grant_.confirmed_model)) return false;
+  if (protocol != (modbus_flag ? 1u : 0u)) return false;
 
   ControlGrant next{};
   next.version = kControlGrantVersion;
@@ -239,12 +329,16 @@ bool HeatWhisperComponent::enable_control(const std::string &model, uint8_t prot
   next.pending_reboot = 1;  // writes stay blocked until the next boot clears this flag
   ESPPreferenceObject pref = global_preferences->make_preference<ControlGrant>(HW_GRANT_TYPE, true);
   if (!pref.save(&next)) return false;
-  grant_ = next;
-  grant_present_ = true;
-  while (!writes_.empty()) {
-    write_status_.begin(writes_.front().addr, writes_.front().raw, writes_.front().dedupe);
-    writes_.pop_failed();
-    write_status_.failed();
+  sync_preferences_();
+  {
+    HW_STATE_LOCK();
+    grant_ = next;
+    grant_present_ = true;
+    while (!writes_.empty()) {
+      write_status_.begin(writes_.front().addr, writes_.front().raw, writes_.front().dedupe);
+      writes_.pop_failed();
+      write_status_.failed();
+    }
   }
   publish_write_diagnostics_();
   return true;
@@ -256,21 +350,24 @@ bool HeatWhisperComponent::disable_control() {
 }
 
 void HeatWhisperComponent::record_bus_success_() {
+  HW_STATE_LOCK();
   bus_health_.record_success(millis());
   bus_fresh_ = true;
 }
 
 bool HeatWhisperComponent::bus_healthy() const {
+  HW_STATE_LOCK();
   uint32_t timeout = modbus_ ? kModbusStaleMs : kNibeStaleMs;
   return bus_health_.healthy(millis(), timeout);
 }
 
 uint32_t HeatWhisperComponent::bus_age_ms() const {
+  HW_STATE_LOCK();
   return bus_health_.age_ms(millis());
 }
 
-const char *HeatWhisperComponent::write_status_text() const {
-  switch (write_status_.status()) {
+const char *HeatWhisperComponent::write_status_to_text_(WriteStatus st) {
+  switch (st) {
     case WriteStatus::NONE: return "none";
     case WriteStatus::PENDING: return "pending";
     case WriteStatus::SENT: return "sent";
@@ -281,13 +378,28 @@ const char *HeatWhisperComponent::write_status_text() const {
   return "none";
 }
 
+const char *HeatWhisperComponent::write_status_text() const {
+  WriteStatus st = WriteStatus::NONE;
+  {
+    HW_STATE_LOCK();
+    st = write_status_.status();
+  }
+  return write_status_to_text_(st);
+}
+
 uint16_t HeatWhisperComponent::last_write_addr() const {
+  HW_STATE_LOCK();
   return write_status_.addr();
 }
 
 void HeatWhisperComponent::publish_write_diagnostics_(bool force) {
-  WriteStatus st = write_status_.status();
-  uint16_t addr = write_status_.addr();
+  WriteStatus st = WriteStatus::NONE;
+  uint16_t addr = 0;
+  {
+    HW_STATE_LOCK();
+    st = write_status_.status();
+    addr = write_status_.addr();
+  }
   if (!force && write_diagnostics_published_ && st == published_write_status_ && addr == published_write_addr_) {
     return;
   }
@@ -296,7 +408,7 @@ void HeatWhisperComponent::publish_write_diagnostics_(bool force) {
     last_write_register_sensor_->publish_state((float) addr);
   }
   if (last_write_status_sensor_ != nullptr && (force || first || st != published_write_status_)) {
-    last_write_status_sensor_->publish_state(write_status_text());
+    last_write_status_sensor_->publish_state(write_status_to_text_(st));
   }
   published_write_status_ = st;
   published_write_addr_ = addr;
@@ -304,12 +416,20 @@ void HeatWhisperComponent::publish_write_diagnostics_(bool force) {
 }
 
 bool HeatWhisperComponent::register_write_allowed(uint16_t addr) const {
-  if (model_reboot_required_) return false;
-  if (!model_is_stable() && !experimental_models_) return false;
+  bool reboot_req = false, stable = false, exp_models = false, known = false;
+  {
+    HW_STATE_LOCK();
+    reboot_req = model_reboot_required_;
+    stable = active_model_ != nullptr && active_model_->stable != 0;
+    exp_models = experimental_models_;
+    known = model_known_;
+  }
+  if (reboot_req) return false;
+  if (!stable && !exp_models) return false;
   if (!nibe::is_writable(addr)) return false;
   const HwMeta *meta = meta_for(addr);
   if (meta == nullptr) return false;
-  return can_write(security_mode(), model_known_, bus_healthy(), meta->rw);
+  return can_write(security_mode(), known, bus_healthy(), meta->rw);
 }
 
 bool HeatWhisperComponent::request_alarm_reset() {
@@ -319,14 +439,23 @@ bool HeatWhisperComponent::request_alarm_reset() {
   queue_write(45171, 1, false);
   return true;
 }
-void HeatWhisperComponent::schedule_ota_reboot() {
-  ota_reboot_pending_.store(true);
-  if (modbus_) return;  // alarm reset is native-NIBE only; leave no stale flag
+void HeatWhisperComponent::arm_ota_alarm_reset() {
+  if (is_modbus()) return;  // alarm reset is native-NIBE only; leave no stale flag
   HeatWhisperOtaAlarm flag{};
   flag.version = 1;
   flag.pending = 1;
   ESPPreferenceObject pref = global_preferences->make_preference<HeatWhisperOtaAlarm>(HW_OTA_ALARM_TYPE, true);
   pref.save(&flag);
+  sync_preferences_();
+}
+void HeatWhisperComponent::schedule_ota_reboot() {
+  if (is_loop_thread_()) {
+    arm_ota_alarm_reset();
+  }
+  ota_reboot_pending_.store(true);
+#ifdef HW_USE_THREAD_DISPATCH
+  App.wake_loop_threadsafe();
+#endif
 }
 void HeatWhisperComponent::load_ota_alarm_flag_() {
   ota_alarm_reset_pending_ = false;
@@ -343,6 +472,7 @@ bool HeatWhisperComponent::consume_ota_alarm_flag_() {
   flag.version = 1;
   ESPPreferenceObject pref = global_preferences->make_preference<HeatWhisperOtaAlarm>(HW_OTA_ALARM_TYPE, true);
   pref.save(&flag);
+  sync_preferences_();
   return was;
 }
 // One-shot: after an OTA the pump may latch 251 while we were offline.
@@ -365,6 +495,7 @@ void HeatWhisperComponent::apply_runtime_mode_() {
   HeatWhisperMode m{};
   if (!load_mode(&m)) return;
   if (m.mode == 0) {
+    HW_STATE_LOCK();
     modbus_ = false;
     if (m.model[0] != '\0') {
       for (uint8_t i = 0; i < HW_MODELS_N; i++) {
@@ -381,6 +512,7 @@ void HeatWhisperComponent::apply_runtime_mode_() {
     if (strcmp(m.model, HW_MODELS[i].name) != 0) continue;
     for (uint8_t t = 0; t < HW_TRANSPORTS_N; t++) {
       if (HW_TRANSPORTS[t].model_idx == i) {
+        HW_STATE_LOCK();
         modbus_ = true;
         model_ = m.model;
         modbus_addr_ = HW_TRANSPORTS[t].addr;
@@ -458,12 +590,19 @@ void HeatWhisperComponent::create_entities() {
       sen->set_accuracy_decimals(meta->factor >= 100 ? 2 : meta->factor >= 10 ? 1 : 0);
       uint32_t fields = (uint32_t) meta->dc | ((uint32_t) meta->uom << 8);
       if (meta->sc) sen->set_state_class((esphome::sensor::StateClass) meta->sc);
-      // ponytail: mirrors codegen for `delta: 0.1 / throttle: 60s`
-      // (sensor/__init__.py: delta_filter_to_code etc.; USE_SENSOR_FILTER via cg.add_define in __init__.py)
-      sen->set_filters({
-        new esphome::sensor::DeltaFilter(0.1f, 0.0f, std::numeric_limits<float>::infinity(), 0.0f),
-        new esphome::sensor::ThrottleFilter(60000),
-      });
+      // Throttle before Delta so throttled samples never advance DeltaFilter's
+      // baseline, and keep discrete status/alarm registers unthrottled.
+      const float inf = std::numeric_limits<float>::infinity();
+      if (meta->factor > 1) {
+        sen->set_filters({
+          new esphome::sensor::ThrottleWithPriorityNanFilter(60000),
+          new esphome::sensor::DeltaFilter(0.4f / (float) meta->factor, 0.0f, inf, 0.0f),
+        });
+      } else {
+        sen->set_filters({
+          new esphome::sensor::DeltaFilter(0.5f, 0.0f, inf, 0.0f),
+        });
+      }
       App.register_sensor(sen, title, hash, fields);
       add_sensor(sen);
     } else if (kind == 1) {
@@ -533,7 +672,280 @@ void HeatWhisperComponent::create_entities() {
                         (uint32_t) ENTITY_CATEGORY_CONFIG << ENTITY_FIELD_ENTITY_CATEGORY_SHIFT);
   }
 }
+void HeatWhisperComponent::capture_loop_thread_() {
+#ifdef USE_ESP32
+  loop_task_ = xTaskGetCurrentTaskHandle();
+#elif defined(HW_TEST_THREADS)
+  loop_thread_id_ = std::this_thread::get_id();
+#endif
+}
+bool HeatWhisperComponent::is_loop_thread_() const {
+#ifdef USE_ESP32
+  return loop_task_ == nullptr || xTaskGetCurrentTaskHandle() == loop_task_;
+#elif defined(HW_TEST_THREADS)
+  return loop_thread_id_ == std::thread::id{} || std::this_thread::get_id() == loop_thread_id_;
+#else
+  return true;
+#endif
+}
+void HeatWhisperComponent::snapshot_for_picker(PickerSnapshot *out) const {
+  if (out == nullptr) return;
+  bool provisioned = api_provisioned();
+  bool ota_sup = ota_upload_supported();
+  bool ota_unlk = ota_upload_unlocked_.load();
+  uint32_t now_ms = millis();
+  HW_STATE_LOCK();
+  out->active_model = active_model_;
+  out->model_known = model_known_;
+  out->model_reboot_required = model_reboot_required_;
+  out->modbus = modbus_;
+  out->modbus40_seen = modbus40_seen_;
+  out->experimental_models = experimental_models_;
+  out->model_empty = model_.empty();
+  out->security_mode = compute_security_mode_no_nvs_locked_(provisioned);
+  out->picker_unlocked = picker_unlocked_ && provisioned;
+  out->control_pending_reboot = grant_present_ && grant_.pending_reboot != 0;
+  uint32_t timeout = modbus_ ? kModbusStaleMs : kNibeStaleMs;
+  out->bus_healthy = bus_health_.healthy(now_ms, timeout);
+  out->write_status = write_status_.status();
+  out->ota_upload_supported = ota_sup;
+  out->ota_upload_unlocked = ota_sup && ota_unlk && provisioned;
+  out->has_saved_sel = has_saved_sel_;
+  if (has_saved_sel_) out->saved_sel = saved_sel_;
+}
+void HeatWhisperComponent::execute_picker_command_(PickerCommand *cmd) {
+  if (cmd == nullptr) return;
+  if (cmd->type == PickerCommand::SAVE_SELECTION) {
+    if (!api_provisioned()) {
+      cmd->http_status = 403;
+      cmd->http_body = "unclaimed device: add HeatWhisper in Home Assistant first";
+      return;
+    }
+    if (!picker_unlocked()) {
+      cmd->http_status = 403;
+      cmd->http_body = "picker locked: turn ON Unlock Register Picker in Home Assistant";
+      return;
+    }
+    if (model_reboot_required()) {
+      cmd->http_status = 409;
+      cmd->http_body = "model changed: reboot required before saving selection";
+      return;
+    }
+    if (!model_known()) {
+      cmd->http_status = 409;
+      cmd->http_body = "unknown model: selection locked; set protocol and model in YAML and flash";
+      return;
+    }
+    bool force_ro = (security_mode() != SecurityMode::CONTROL);
+    for (uint16_t k = 0; k < cmd->count; k++) {
+      const HwMeta *meta = meta_for(cmd->addrs[k]);
+      if (meta == nullptr || safety::effective_tier(cmd->addrs[k], meta->rw) == HW_TIER_RO) {
+        cmd->ro_mask &= ~(uint64_t{1} << k);
+      } else if (force_ro) {
+        cmd->ro_mask |= (uint64_t{1} << k);
+      }
+    }
+    if (!save_selection(cmd->addrs, cmd->count, cmd->ro_mask)) {
+      cmd->http_status = 500;
+      cmd->http_body = "save failed";
+      return;
+    }
+    cmd->http_status = 200;
+    cmd->http_body = "saved,reboot";
+    return;
+  }
+  if (cmd->type == PickerCommand::SAVE_MODE) {
+    if (!api_provisioned()) {
+      cmd->http_status = 403;
+      cmd->http_body = "unclaimed device: add HeatWhisper in Home Assistant first";
+      return;
+    }
+    if (!picker_unlocked()) {
+      cmd->http_status = 403;
+      cmd->http_body = "picker locked: turn ON Unlock Register Picker in Home Assistant";
+      return;
+    }
+    if (!model_known()) {
+      cmd->http_status = 409;
+      cmd->http_body = "unknown model: mode change locked; set protocol and model in YAML and flash";
+      return;
+    }
+    if (cmd->mode == "nibe") {
+      if (!cmd->model.empty()) {
+        for (uint8_t i = 0; i < HW_MODELS_N; i++) {
+          if (cmd->model == HW_MODELS[i].name && !HW_MODELS[i].stable && !experimental_models()) {
+            cmd->http_status = 403;
+            cmd->http_body = "experimental model requires experimental_models: true";
+            return;
+          }
+        }
+      }
+      const char *m = cmd->model.empty() ? "" : cmd->model.c_str();
+      if (!save_mode(0, m)) {
+        cmd->http_status = 500;
+        cmd->http_body = "save failed";
+        return;
+      }
+      revoke_control_grant();
+      set_model(cmd->model);
+      cmd->http_status = 200;
+      cmd->http_body = "saved,reboot";
+      return;
+    }
+    if (!experimental_models()) {
+      cmd->http_status = 403;
+      cmd->http_body = "modbus_rtu is experimental; set experimental_models: true in YAML";
+      return;
+    }
+    if (cmd->mode != "modbus" || cmd->model.empty() || cmd->model.size() >= 24) {
+      cmd->http_status = 400;
+      cmd->http_body = "need mode=nibe|modbus and a modbus model";
+      return;
+    }
+    bool ok = false;  // must be a transports entry, not just any catalog model
+    for (uint8_t i = 0; i < HW_MODELS_N && !ok; i++) {
+      if (cmd->model != HW_MODELS[i].name) continue;
+      if (!HW_MODELS[i].stable && !experimental_models()) continue;
+      for (uint8_t t = 0; t < HW_TRANSPORTS_N; t++)
+        if (HW_TRANSPORTS[t].model_idx == i) { ok = true; break; }
+    }
+    if (!ok) {
+      cmd->http_status = 400;
+      cmd->http_body = "unknown modbus model";
+      return;
+    }
+    if (!save_mode(1, cmd->model.c_str())) {
+      cmd->http_status = 500;
+      cmd->http_body = "save failed";
+      return;
+    }
+    revoke_control_grant();
+    cmd->http_status = 200;
+    cmd->http_body = "saved,reboot";
+    return;
+  }
+  if (cmd->type == PickerCommand::ENABLE_CONTROL) {
+    if (!api_provisioned()) {
+      cmd->http_status = 403;
+      cmd->http_body = "unclaimed device: add HeatWhisper in Home Assistant first";
+      return;
+    }
+    if (!picker_unlocked()) {
+      cmd->http_status = 403;
+      cmd->http_body = "picker locked: turn ON Unlock Register Picker in Home Assistant";
+      return;
+    }
+    if (!model_known()) {
+      cmd->http_status = 409;
+      cmd->http_body = "unknown model: control enable locked";
+      return;
+    }
+    uint8_t active_protocol = is_modbus() ? 1 : 0;
+    if (cmd->model.empty() || cmd->firmware.empty() || cmd->protocol > 1 ||
+        cmd->protocol != active_protocol ||
+        !enable_control(cmd->model, cmd->protocol, cmd->firmware)) {
+      cmd->http_status = 400;
+      cmd->http_body = "model, protocol=0|1 matching active transport, and exact firmware confirmation required";
+      return;
+    }
+    cmd->http_status = 200;
+    cmd->http_body = "saved,reboot";
+    return;
+  }
+  if (cmd->type == PickerCommand::DISABLE_CONTROL) {
+    if (!api_provisioned()) {
+      cmd->http_status = 403;
+      cmd->http_body = "unclaimed device: add HeatWhisper in Home Assistant first";
+      return;
+    }
+    if (!picker_unlocked()) {
+      cmd->http_status = 403;
+      cmd->http_body = "picker locked: turn ON Unlock Register Picker in Home Assistant";
+      return;
+    }
+    disable_control();
+    cmd->http_status = 200;
+    cmd->http_body = "disabled,reboot";
+    return;
+  }
+  if (cmd->type == PickerCommand::RESET_ALARM) {
+    if (!picker_unlocked()) {
+      cmd->http_status = 403;
+      cmd->http_body = "picker locked: turn ON Unlock Register Picker in Home Assistant";
+      return;
+    }
+    if (!request_alarm_reset()) {
+      cmd->http_status = 403;
+      cmd->http_body = "alarm reset requires active NIBE control and a healthy pump connection";
+      return;
+    }
+    cmd->http_status = 200;
+    cmd->http_body = "alarm reset queued";
+    return;
+  }
+}
+bool HeatWhisperComponent::dispatch_picker_command(std::shared_ptr<PickerCommand> cmd) {
+  if (!cmd) return false;
+  if (is_loop_thread_()) {
+    execute_picker_command_(cmd.get());
+    cmd->done = true;
+    return true;
+  }
+#ifdef HW_USE_THREAD_DISPATCH
+  std::unique_lock<std::mutex> lk(cmd_mu_);
+  if (!cmd_busy_cv_.wait_for(lk, std::chrono::milliseconds(2000),
+                             [this]() { return !pending_cmd_ && !cmd_in_progress_; })) {
+    return false;
+  }
+  pending_cmd_ = cmd;
+  lk.unlock();
+  App.wake_loop_threadsafe();
+  lk.lock();
+  if (!cmd_done_cv_.wait_for(lk, std::chrono::milliseconds(2000),
+                             [&cmd]() { return cmd->done; })) {
+    if (pending_cmd_ == cmd) {
+      pending_cmd_.reset();
+      cmd_busy_cv_.notify_one();
+    }
+    return false;
+  }
+  return true;
+#else
+  execute_picker_command_(cmd.get());
+  cmd->done = true;
+  return true;
+#endif
+}
+void HeatWhisperComponent::process_pending_picker_command_() {
+#ifdef HW_USE_THREAD_DISPATCH
+  std::shared_ptr<PickerCommand> cmd;
+  {
+    std::lock_guard<std::mutex> lk(cmd_mu_);
+    if (!pending_cmd_) return;
+    cmd = std::move(pending_cmd_);
+    cmd_in_progress_ = true;
+  }
+  execute_picker_command_(cmd.get());
+  {
+    std::lock_guard<std::mutex> lk(cmd_mu_);
+    cmd->done = true;
+    cmd_in_progress_ = false;
+  }
+  cmd_done_cv_.notify_all();
+  cmd_busy_cv_.notify_one();
+#endif
+}
+#ifdef USE_OTA_STATE_LISTENER
+void HeatWhisperComponent::on_ota_global_state(esphome::ota::OTAState state, float /*progress*/,
+                                               uint8_t /*error*/,
+                                               esphome::ota::OTAComponent * /*component*/) {
+  if (state == esphome::ota::OTA_COMPLETED) {
+    arm_ota_alarm_reset();
+  }
+}
+#endif
 void HeatWhisperComponent::setup() {
+  capture_loop_thread_();
   if (flow_pin_ != nullptr) {
     flow_pin_->setup();
     flow_pin_->digital_write(false);
@@ -544,6 +956,11 @@ void HeatWhisperComponent::setup() {
   load_ota_alarm_flag_();
   fallback_entities_ = !model_known_;
   create_entities();  // unpinned setup immediately exposes conservative fallback sensors
+  refresh_saved_selection_();
+  if (!modbus_) ensure_polled(45001);  // always poll alarm register for OTA alarm-251 recovery
+#ifdef USE_OTA_STATE_LISTENER
+  esphome::ota::get_global_ota_callback()->add_global_state_listener(this);
+#endif
   publish_write_diagnostics_(true);
 }
 static std::string hw_hex(const uint8_t *d, size_t n) {
@@ -581,10 +998,20 @@ void HeatWhisperComponent::tx_(const uint8_t *d, size_t len) {
   }
 }
 void HeatWhisperComponent::loop() {
+  capture_loop_thread_();
+  process_pending_picker_command_();
   uint32_t loop_now = millis();
-  write_status_.tick(loop_now);
+  {
+    HW_STATE_LOCK();
+    write_status_.tick(loop_now);
+  }
   publish_write_diagnostics_();
-  if (picker_unlocked_ && (!api_provisioned() || (loop_now - picker_unlock_ms_) >= kPickerUnlockTimeoutMs)) {
+  bool auto_lock_picker = false;
+  {
+    HW_STATE_LOCK();
+    auto_lock_picker = picker_unlocked_ && (!api_provisioned() || (loop_now - picker_unlock_ms_) >= kPickerUnlockTimeoutMs);
+  }
+  if (auto_lock_picker) {
     set_picker_unlocked(false);
     ESP_LOGW("heatwhisper", "Register picker auto-locked");
   }
@@ -600,6 +1027,7 @@ void HeatWhisperComponent::loop() {
     ESP_LOGW("heatwhisper", "Firmware upload auto-locked");
   }
   if (ota_reboot_pending_.exchange(false) && !ota_reboot_armed_) {
+    arm_ota_alarm_reset();
     ota_reboot_armed_ = true;
     ota_reboot_arm_ms_ = loop_now;
     ESP_LOGW("heatwhisper", "Firmware uploaded; rebooting in %ums", (unsigned) kOtaRebootDelayMs);
@@ -740,8 +1168,11 @@ void HeatWhisperComponent::poll_one_() {
       retry_ = 0;
       if (pending_fc_ == 6 || pending_fc_ == 16) {
         if (!writes_.empty()) writes_.pop_failed();  // drop failing write
-        write_status_.begin(pending_addr_);
-        write_status_.failed();
+        {
+          HW_STATE_LOCK();
+          write_status_.begin(pending_addr_);
+          write_status_.failed();
+        }
         publish_write_diagnostics_();
       } else if (!polled_.empty()) {
         poll_idx_++;
@@ -753,9 +1184,12 @@ void HeatWhisperComponent::poll_one_() {
   if (!writes_.empty()) {
     auto w = writes_.front();
     if (!register_write_allowed(w.addr)) {
-      write_status_.begin(w.addr, w.raw, w.dedupe);
+      {
+        HW_STATE_LOCK();
+        write_status_.begin(w.addr, w.raw, w.dedupe);
+        write_status_.failed();
+      }
       writes_.pop_failed();
-      write_status_.failed();
       publish_write_diagnostics_();
       retry_ = 0;
       ESP_LOGW("heatwhisper", "Dropping unauthorized write addr %u before Modbus transmission", w.addr);
@@ -767,7 +1201,10 @@ void HeatWhisperComponent::poll_one_() {
     uint8_t fc = write_fc_for_model_();
     if (wide) fc = 16;  // FC06 cannot write 2 regs; MODBUS40 (16) never emits FC06
     uint16_t wire = w.addr - 1;
-    write_status_.begin(w.addr, w.raw, w.dedupe);
+    {
+      HW_STATE_LOCK();
+      write_status_.begin(w.addr, w.raw, w.dedupe);
+    }
     if (fc == 6 && !wide) {
       uint8_t o[8] = {modbus_addr_, 6, (uint8_t)(wire >> 8), (uint8_t) wire,
                       (uint8_t)((w.raw >> 8) & 0xFF), (uint8_t)(w.raw & 0xFF), 0, 0};
@@ -779,7 +1216,10 @@ void HeatWhisperComponent::poll_one_() {
       pending_cnt_ = 1;
       pending_ = true;
       tx_(o, 8);
-      write_status_.sent(millis(), kWriteConfirmTimeoutMs);
+      {
+        HW_STATE_LOCK();
+        write_status_.sent(millis(), kWriteConfirmTimeoutMs);
+      }
       publish_write_diagnostics_();
     } else {
       uint32_t u = (uint32_t) w.raw;
@@ -796,7 +1236,10 @@ void HeatWhisperComponent::poll_one_() {
       pending_cnt_ = cnt;
       pending_ = true;
       tx_(o, n + 2);
-      write_status_.sent(millis(), kWriteConfirmTimeoutMs);
+      {
+        HW_STATE_LOCK();
+        write_status_.sent(millis(), kWriteConfirmTimeoutMs);
+      }
       publish_write_diagnostics_();
     }
     return;
@@ -840,9 +1283,12 @@ void HeatWhisperComponent::on_modbus_frame_(const uint8_t *f, size_t n) {
       pending_ = false;
       if (pending_fc_ == 6 || pending_fc_ == 16) {
         if (!writes_.empty()) {
-          write_status_.begin(pending_addr_);
+          {
+            HW_STATE_LOCK();
+            write_status_.begin(pending_addr_);
+            write_status_.failed();
+          }
           writes_.pop_failed();
-          write_status_.failed();
           publish_write_diagnostics_();
         }
       } else if (!polled_.empty()) {
@@ -887,21 +1333,33 @@ void HeatWhisperComponent::on_modbus_frame_(const uint8_t *f, size_t n) {
     record_bus_success_();
     // Retarget the diagnostic to the write this ACK actually completed.
     uint32_t now_ms = millis();
-    write_status_.begin(pending_addr_, write.raw, write.dedupe);
-    write_status_.sent(now_ms, kWriteConfirmTimeoutMs);
-    write_status_.accepted(now_ms, kWriteConfirmTimeoutMs);
+    {
+      HW_STATE_LOCK();
+      write_status_.begin(pending_addr_, write.raw, write.dedupe);
+      write_status_.sent(now_ms, kWriteConfirmTimeoutMs);
+      write_status_.accepted(now_ms, kWriteConfirmTimeoutMs);
+    }
     publish_write_diagnostics_();
     writes_.pop_sent();
     pending_ = false;
     retry_ = 0;
   }
 }
+void HeatWhisperComponent::push_priority_poll_(uint16_t addr) {
+  for (uint16_t a : priority_polls_)
+    if (a == addr) return;
+  if (priority_polls_.size() >= 4) priority_polls_.pop_front();
+  priority_polls_.push_back(addr);
+}
 void HeatWhisperComponent::on_frame_(const uint8_t *f, uint8_t n) {
-  if (f != nullptr && f[2] == kModbus40Addr) modbus40_seen_ = true;
+  if (f != nullptr && f[2] == kModbus40Addr) {
+    HW_STATE_LOCK();
+    modbus40_seen_ = true;
+  }
   if (f[2] == kModbus40Addr && f[3] == 0x69 && f[4] == 0x00) {
-    if (priority_read_addr_ != 0) {
-      uint16_t addr = priority_read_addr_;
-      priority_read_addr_ = 0;
+    if (!priority_polls_.empty()) {
+      uint16_t addr = priority_polls_.front();
+      priority_polls_.pop_front();
       uint8_t o[6];
       nibe::encode_poll(addr, o);
       tx_(o, 6);
@@ -916,25 +1374,37 @@ void HeatWhisperComponent::on_frame_(const uint8_t *f, uint8_t n) {
       tx_(empty_poll, 4);
     }
   } else if (f[2] == kModbus40Addr && f[3] == 0x6B && f[4] == 0x00) {
-    modbus40_seen_ = true;
+    {
+      HW_STATE_LOCK();
+      modbus40_seen_ = true;
+    }
     if (!writes_.empty()) {
       auto w = writes_.front();
       if (!register_write_allowed(w.addr)) {
-        write_status_.begin(w.addr, w.raw, w.dedupe);
+        {
+          HW_STATE_LOCK();
+          write_status_.begin(w.addr, w.raw, w.dedupe);
+          write_status_.failed();
+        }
         writes_.pop_failed();
-        write_status_.failed();
         publish_write_diagnostics_();
         ESP_LOGW("heatwhisper", "Dropping unauthorized write addr %u before NIBE transmission", w.addr);
         send_ack_();
         return;
       }
-      write_status_.begin(w.addr, w.raw, w.dedupe);
+      {
+        HW_STATE_LOCK();
+        write_status_.begin(w.addr, w.raw, w.dedupe);
+      }
       writes_.pop_sent();
       uint8_t o[10];
       nibe::encode_write(w.addr, w.raw, o);
       tx_(o, 10);
-      priority_read_addr_ = w.addr;
-      write_status_.sent(millis(), kWriteConfirmTimeoutMs);
+      push_priority_poll_(w.addr);
+      {
+        HW_STATE_LOCK();
+        write_status_.sent(millis(), kWriteConfirmTimeoutMs);
+      }
       publish_write_diagnostics_();
     } else send_ack_();
   } else if (f[3] == 0x68 || f[3] == 0x6A || f[3] == 0x62 || f[3] == 0x6D) {
@@ -943,11 +1413,16 @@ void HeatWhisperComponent::on_frame_(const uint8_t *f, uint8_t n) {
     if (f[3] == 0x6D) {
       std::string announced = nibe::parse_model(f, n);
       if (!announced.empty()) {
-        model_ = announced;
-        const char *cur = active_model_ != nullptr ? active_model_->name : "";
+        std::string prev_cur;
+        {
+          HW_STATE_LOCK();
+          model_ = announced;
+          prev_cur = active_model_ != nullptr ? active_model_->name : "";
+        }
         if (fallback_entities_) {
           bool known = activate_model_(model_);  // picker/grant metadata advances; fallback entities stay read-only
-          if (cur[0] != '\0' && model_ != cur) revoke_control_grant();
+          if (known) refresh_saved_selection_();
+          if (!prev_cur.empty() && model_ != prev_cur) revoke_control_grant();
           else (void) security_mode();  // confirm or invalidate a grant once the model becomes known
           bool saved = save_mode(0, model_.c_str());
           if (known && saved && !pending_model_reboot_) {
@@ -956,13 +1431,16 @@ void HeatWhisperComponent::on_frame_(const uint8_t *f, uint8_t n) {
             ESP_LOGW("heatwhisper", "Detected NIBE model %s; rebooting shortly to expose model sensors",
                      model_.c_str());
           }
-        } else if (model_ != cur) {
+        } else if (model_ != prev_cur) {
           // Fail closed: model-specific entities keep their original metadata
           // until a reboot reloads the newly persisted model.
-          model_reboot_required_ = true;
+          {
+            HW_STATE_LOCK();
+            model_reboot_required_ = true;
+          }
           revoke_control_grant();
           ESP_LOGW("heatwhisper", "Model changed %s -> %s; writes disabled until reboot",
-                   cur, model_.c_str());
+                   prev_cur.c_str(), model_.c_str());
           save_mode(0, model_.c_str());
         } else {
           save_mode(0, model_.c_str());
@@ -976,9 +1454,29 @@ void HeatWhisperComponent::on_frame_(const uint8_t *f, uint8_t n) {
         maybe_reset_ota_alarm_();
       }
     }
+  } else if (f[3] == 0x6C && f[2] == kModbus40Addr) {
+    send_ack_();
+    if (n >= 7 && f[4] >= 1) {
+      uint16_t waddr = 0;
+      {
+        HW_STATE_LOCK();
+        if (f[5] != 0) {
+          write_status_.accepted(millis(), kWriteConfirmTimeoutMs);
+        } else {
+          waddr = write_status_.addr();
+          write_status_.failed();
+        }
+      }
+      if (f[5] == 0) {
+        ESP_LOGW("heatwhisper", "Pump rejected 0x6B write (0x6C status=0x00) for addr %u",
+                 (unsigned) waddr);
+      }
+      publish_write_diagnostics_();
+    }
+    return;
   } else if (f[3] == 0xEE && f[2] == kModbus40Addr) {
     uint8_t r[7];
-    nibe::build_rmu_version(r);  // MODBUS40 accessory version == C0 EE 03 EE 03 01 C1
+    nibe::build_modbus40_version(r);  // MODBUS40 v10 accessory version == C0 EE 03 0A 00 01 26
     tx_(r, 7);
     return;
   } else if (f[2] == kModbus40Addr) {
@@ -994,12 +1492,24 @@ void HeatWhisperComponent::ensure_polled(uint16_t addr) {
   polled_.push_back(addr);
 }
 void HeatWhisperComponent::on_value(uint16_t addr, float v) {
+  if (std::isnan(v)) {
+    for (auto *s : sensors_) {
+      if (s->get_register() == addr) {
+        s->publish_state(NAN);
+        if (!std::isnan(s->state)) s->internal_send_state_to_frontend(NAN);
+      }
+    }
+    return;
+  }
   const HwMeta *meta = meta_for(addr);
   float f = (meta != nullptr && meta->factor) ? (float) meta->factor : 1.0f;
   int32_t raw = (int32_t) std::lround(v * f);
   if (addr == 45001) last_alarm_raw_ = raw;
   writes_.record_known(addr, raw);
-  write_status_.confirmed(addr, raw);
+  {
+    HW_STATE_LOCK();
+    write_status_.confirmed(addr, raw);
+  }
   publish_write_diagnostics_();
   for (auto *s : sensors_) {
     if (s->get_register() == addr) {
@@ -1275,6 +1785,7 @@ function applyStatus(j,preserveEdits){
     CS.textContent=j.security_mode==='claimed'?'(read-only until enabled)':'(unclaimed — add in Home Assistant first)';
   }
   if(RNO){const ca=j.security_mode==='control';RNO.style.display=ca?'none':'block';}
+  if(PO)PO.disabled=!(j.security_mode==='control');
   if(NM){NM.innerHTML=(j.models||[]).map(m=>'<option'+(m.m===(j.model||'F750')?' selected':'')+'>'+esc(m.m)+'</option>').join('');}
   MM.innerHTML=(j.modbus_models||[]).map(m=>'<option>'+esc(m)+'</option>').join('');
   if(j.runtime&&j.runtime.model)MM.value=j.runtime.model;
@@ -1298,7 +1809,7 @@ L.onchange=e=>{
   const t=e.target;if(!t||!t.dataset||!t.dataset.a)return;
   const r=regMap.get(Number(t.dataset.a));if(!r)return;
   if(t.classList.contains('enc')){
-    const was=r.en;r.en=t.checked;if(!was&&r.en&&r.tier>0)r.ro=!!r.uncl;
+    const was=r.en;r.en=t.checked;if(!was&&r.en&&r.tier>0)r.ro=!(curMeta&&curMeta.security_mode==='control')||!!r.uncl;
   }else if(t.classList.contains('roc')){
     if(t.disabled)return;
     if(r.tier>0)r.ro=t.checked;
@@ -1525,11 +2036,14 @@ void HeatWhisperPickerHandler::handleRequest(AsyncWebServerRequest *request) {
         request->send(403, "text/plain", "picker locked: turn ON Unlock Register Picker in Home Assistant");
         return;
       }
-      if (!this->parent_->request_alarm_reset()) {
-        request->send(403, "text/plain", "alarm reset requires active NIBE control and a healthy pump connection");
+      // Dispatches parent_->request_alarm_reset() on loopTask.
+      auto cmd = std::make_shared<PickerCommand>();
+      cmd->type = PickerCommand::RESET_ALARM;
+      if (!this->parent_->dispatch_picker_command(cmd)) {
+        request->send(503, "text/plain", "bridge busy");
         return;
       }
-      request->send(200, "text/plain", "alarm reset queued");
+      request->send(cmd->http_status, "text/plain", cmd->http_body.c_str());
       return;
     }
     if (url == ESPHOME_F("/heatwhisper/registers/mode")) {
@@ -1563,13 +2077,21 @@ static void picker_esc_(std::string &o, const char *s) {
     else o += c;
   }
 }
+static const char *hw_security_mode_text(SecurityMode m) {
+  switch (m) {
+    case SecurityMode::UNCLAIMED: return "unclaimed";
+    case SecurityMode::CLAIMED: return "claimed";
+    case SecurityMode::CONTROL: return "control";
+  }
+  return "unclaimed";
+}
 struct HeatWhisperPickerHandler::ListJsonCursor {
   explicit ListJsonCursor(const HeatWhisperComponent *parent);
   size_t read(char *out, size_t max_len);
  private:
   void produce_next_();
   const HeatWhisperComponent *parent_;
-  HeatWhisperComponent *mut_parent_;
+  PickerSnapshot snap_{};
   const HwModel *am_{nullptr};
   uint16_t n_{0};
   uint16_t idx_{0};
@@ -1595,21 +2117,22 @@ std::string HeatWhisperPickerHandler::list_json_() const {
   return out;
 }
 HeatWhisperPickerHandler::ListJsonCursor::ListJsonCursor(const HeatWhisperComponent *parent)
-    : parent_(parent), mut_parent_(const_cast<HeatWhisperComponent *>(parent)) {
-  // Active model's rows (fallback while unknown); member meta_for keeps the
-  // picker and create_entities on the same metadata.
-  am_ = parent_->active_model();
+    : parent_(parent) {
+  // Snapshotted from loopTask state (active_model(), is_modbus(), load_selection);
+  // member meta_for keeps the picker and create_entities on the same metadata.
+  parent_->snapshot_for_picker(&snap_);
+  am_ = snap_.active_model;
   n_ = am_ != nullptr ? am_->meta_n : HW_FALLBACK_META_N;
-  have_model_ = parent_->model_known();
+  have_model_ = snap_.model_known;
   model_ = am_ != nullptr ? am_->name : "";  // frozen active model after a mismatch
-  HeatWhisperSelection sel{};
   const uint16_t *cur = HW_DEFAULTS;  // effective set mirrors create_entities: saved, else defaults
   uint16_t cn = HW_DEFAULTS_N;
-  bool has_saved = mut_parent_->load_selection(&sel);
-  if (has_saved) { cur = sel.addrs; cn = sel.count; }
+  bool has_saved = snap_.has_saved_sel;
+  if (has_saved) { cur = snap_.saved_sel.addrs; cn = snap_.saved_sel.count; }
+  bool force_ro = (snap_.security_mode != SecurityMode::CONTROL);
   uint16_t lim = std::min<uint16_t>(cn, HW_MAX_SELECTION);
   for (uint16_t c = 0; c < lim; c++) {
-    sel_sorted_[sel_n_++] = {cur[c], has_saved ? sel.is_ro(c) : true};
+    sel_sorted_[sel_n_++] = {cur[c], !has_saved || force_ro || snap_.saved_sel.is_ro(c)};
   }
   std::sort(sel_sorted_, sel_sorted_ + sel_n_,
             [](const SelEntry &a, const SelEntry &b) { return a.addr < b.addr; });
@@ -1703,11 +2226,11 @@ void HeatWhisperPickerHandler::ListJsonCursor::produce_next_() {
     // (Nibe maps double as MODBUS40 maps, same register numbers). In modbus mode the
     // addrs above already narrow to the configured model_ via the same lookup.
     pending_ += "],\"proto\":\"";
-    pending_ += parent_->is_modbus() ? "modbus" : "nibe";
+    pending_ += snap_.modbus ? "modbus" : "nibe";
     pending_ += "\",\"models\":[";
     bool first_model = true;
     for (uint8_t m = 0; m < HW_MODELS_N; m++) {
-      if (!HW_MODELS[m].stable && !parent_->experimental_models()) continue;
+      if (!HW_MODELS[m].stable && !snap_.experimental_models) continue;
       bool modbus_capable = false;
       for (uint8_t t = 0; t < HW_TRANSPORTS_N; t++)
         if (HW_TRANSPORTS[t].model_idx == m) { modbus_capable = true; break; }
@@ -1722,24 +2245,23 @@ void HeatWhisperPickerHandler::ListJsonCursor::produce_next_() {
     // Runtime Modbus override (no recompile): effective mode + model echo, plus
     // suggest_modbus while no NIBE announcement heard — the page emphasizes the
     // Modbus section then, collapses it once a model is known.
-    const std::string &rmodel = parent_->get_model();
     pending_ += "],\"runtime\":{\"mode\":\"";
-    pending_ += parent_->is_modbus() ? "modbus" : "nibe";
+    pending_ += snap_.modbus ? "modbus" : "nibe";
     pending_ += "\",\"model\":\"";
     picker_esc_(pending_, model_);
     pending_ += "\"},\"reboot_required\":";
-    pending_ += parent_->model_reboot_required() ? '1' : '0';
+    pending_ += snap_.model_reboot_required ? '1' : '0';
     pending_ += ",\"suggest_modbus\":";
-    pending_ += rmodel.empty() ? '1' : '0';
+    pending_ += snap_.model_empty ? '1' : '0';
     // MODBUS40 poll status: whether the pump has polled 0x20 yet.
     pending_ += ",\"modbus40_seen\":";
-    pending_ += parent_->modbus40_seen() ? '1' : '0';
+    pending_ += snap_.modbus40_seen ? '1' : '0';
     pending_ += ",\"modbus_models\":[";
     bool mfirst = true;
     for (uint8_t t = 0; t < HW_TRANSPORTS_N; t++) {
       uint8_t mi = HW_TRANSPORTS[t].model_idx;
       if (mi >= HW_MODELS_N) continue;
-      if (!HW_MODELS[mi].stable && !parent_->experimental_models()) continue;
+      if (!HW_MODELS[mi].stable && !snap_.experimental_models) continue;
       if (!mfirst) pending_ += ',';
       mfirst = false;
       pending_ += '"';
@@ -1747,23 +2269,23 @@ void HeatWhisperPickerHandler::ListJsonCursor::produce_next_() {
       pending_ += '"';
     }
     pending_ += "],\"experimental_models\":";
-    pending_ += parent_->experimental_models() ? '1' : '0';
+    pending_ += snap_.experimental_models ? '1' : '0';
     pending_ += ",\"security_mode\":\"";
-    pending_ += parent_->security_mode_text();
+    pending_ += hw_security_mode_text(snap_.security_mode);
     pending_ += "\",\"picker_unlocked\":";
-    pending_ += parent_->picker_unlocked() ? '1' : '0';
+    pending_ += snap_.picker_unlocked ? '1' : '0';
     pending_ += ",\"control_pending_reboot\":";
-    pending_ += parent_->control_pending_reboot() ? '1' : '0';
+    pending_ += snap_.control_pending_reboot ? '1' : '0';
     pending_ += ",\"fw_version\":\"";
     picker_esc_(pending_, HW_FW_VERSION);
     pending_ += "\",\"bus_healthy\":";
-    pending_ += parent_->bus_healthy() ? '1' : '0';
+    pending_ += snap_.bus_healthy ? '1' : '0';
     pending_ += ",\"write_status\":\"";
-    picker_esc_(pending_, parent_->write_status_text());
+    picker_esc_(pending_, HeatWhisperComponent::write_status_to_text_(snap_.write_status));
     pending_ += "\",\"ota_upload_supported\":";
-    pending_ += parent_->ota_upload_supported() ? '1' : '0';
+    pending_ += snap_.ota_upload_supported ? '1' : '0';
     pending_ += ",\"ota_upload_unlocked\":";
-    pending_ += parent_->ota_upload_unlocked() ? '1' : '0';
+    pending_ += snap_.ota_upload_unlocked ? '1' : '0';
     pending_ += '}';
     stage_ = DONE;
   }
@@ -1817,13 +2339,21 @@ void HeatWhisperPickerHandler::handle_control_enable_(AsyncWebServerRequest *req
   std::string firmware = request->hasArg("firmware") ? request->arg("firmware").c_str() : std::string();
   uint8_t selected_protocol = protocol == "0" ? 0 : protocol == "1" ? 1 : 2;
   uint8_t active_protocol = this->parent_->is_modbus() ? 1 : 0;
-  if (model.empty() || firmware.empty() || selected_protocol > 1 || selected_protocol != active_protocol ||
-      !this->parent_->enable_control(model, selected_protocol, firmware)) {
+  if (model.empty() || firmware.empty() || selected_protocol > 1 || selected_protocol != active_protocol) {
     request->send(400, "text/plain",
                   "model, protocol=0|1 matching active transport, and exact firmware confirmation required");
     return;
   }
-  request->send(200, "text/plain", "saved,reboot");
+  auto cmd = std::make_shared<PickerCommand>();
+  cmd->type = PickerCommand::ENABLE_CONTROL;
+  cmd->model = std::move(model);
+  cmd->protocol = selected_protocol;
+  cmd->firmware = std::move(firmware);
+  if (!this->parent_->dispatch_picker_command(cmd)) {
+    request->send(503, "text/plain", "bridge busy");
+    return;
+  }
+  request->send(cmd->http_status, "text/plain", cmd->http_body.c_str());
 }
 void HeatWhisperPickerHandler::handle_control_disable_(AsyncWebServerRequest *request) {
   if (!this->check_csrf_(request)) {
@@ -1838,8 +2368,13 @@ void HeatWhisperPickerHandler::handle_control_disable_(AsyncWebServerRequest *re
     request->send(403, "text/plain", "picker locked: turn ON Unlock Register Picker in Home Assistant");
     return;
   }
-  this->parent_->disable_control();
-  request->send(200, "text/plain", "disabled,reboot");
+  auto cmd = std::make_shared<PickerCommand>();
+  cmd->type = PickerCommand::DISABLE_CONTROL;
+  if (!this->parent_->dispatch_picker_command(cmd)) {
+    request->send(503, "text/plain", "bridge busy");
+    return;
+  }
+  request->send(cmd->http_status, "text/plain", cmd->http_body.c_str());
 }
 void HeatWhisperPickerHandler::handle_save_(AsyncWebServerRequest *request) {
   if (!this->check_csrf_(request)) {
@@ -1863,14 +2398,13 @@ void HeatWhisperPickerHandler::handle_save_(AsyncWebServerRequest *request) {
     return;
   }
   std::string s = request->hasArg("addrs") ? request->arg("addrs").c_str() : std::string();
-  uint16_t addrs[HW_MAX_SELECTION];
-  uint16_t count = 0;
-  uint64_t ro_mask = 0;
+  auto cmd = std::make_shared<PickerCommand>();
+  cmd->type = PickerCommand::SAVE_SELECTION;
   std::string bad;
   // parse_selection_csv handles dupe elimination before checking the HW_MAX_SELECTION cap.
   auto err = safety::parse_selection_csv(
       s, [this](uint16_t a) { return this->parent_->meta_for(a) != nullptr; },
-      addrs, &ro_mask, &count, HW_MAX_SELECTION, &bad);
+      cmd->addrs, &cmd->ro_mask, &cmd->count, HW_MAX_SELECTION, &bad);
   if (err == safety::SelectionParseError::BAD_TOKEN) {
     std::string msg = "bad addr '" + bad + "'";
     request->send(400, "text/plain", msg.c_str());
@@ -1887,17 +2421,11 @@ void HeatWhisperPickerHandler::handle_save_(AsyncWebServerRequest *request) {
     request->send(400, "text/plain", m);
     return;
   }
-  for (uint16_t k = 0; k < count; k++) {
-    const HwMeta *meta = this->parent_->meta_for(addrs[k]);
-    if (meta == nullptr || safety::effective_tier(addrs[k], meta->rw) == HW_TIER_RO) {
-      ro_mask &= ~(uint64_t{1} << k);
-    }
-  }
-  if (!this->parent_->save_selection(addrs, count, ro_mask)) {
-    request->send(500, "text/plain", "save failed");
+  if (!this->parent_->dispatch_picker_command(cmd)) {
+    request->send(503, "text/plain", "bridge busy");
     return;
   }
-  request->send(200, "text/plain", "saved,reboot");
+  request->send(cmd->http_status, "text/plain", cmd->http_body.c_str());
 }
 void HeatWhisperPickerHandler::handle_mode_save_(AsyncWebServerRequest *request) {
   if (!this->check_csrf_(request)) {
@@ -1916,52 +2444,15 @@ void HeatWhisperPickerHandler::handle_mode_save_(AsyncWebServerRequest *request)
     request->send(409, "text/plain", "unknown model: mode change locked; set protocol and model in YAML and flash");
     return;
   }
-  std::string mode = request->hasArg("mode") ? request->arg("mode").c_str() : std::string();
-  std::string model = request->hasArg("model") ? request->arg("model").c_str() : std::string();
-  if (mode == "nibe") {
-    if (!model.empty()) {
-      for (uint8_t i = 0; i < HW_MODELS_N; i++) {
-        if (model == HW_MODELS[i].name && !HW_MODELS[i].stable && !this->parent_->experimental_models()) {
-          request->send(403, "text/plain", "experimental model requires experimental_models: true");
-          return;
-        }
-      }
-    }
-    const char *m = model.empty() ? "" : model.c_str();
-    if (!this->parent_->save_mode(0, m)) {
-      request->send(500, "text/plain", "save failed");
-      return;
-    }
-    this->parent_->revoke_control_grant();
-    this->parent_->set_model(model);
-    request->send(200, "text/plain", "saved,reboot");
+  auto cmd = std::make_shared<PickerCommand>();
+  cmd->type = PickerCommand::SAVE_MODE;
+  cmd->mode = request->hasArg("mode") ? request->arg("mode").c_str() : std::string();
+  cmd->model = request->hasArg("model") ? request->arg("model").c_str() : std::string();
+  if (!this->parent_->dispatch_picker_command(cmd)) {
+    request->send(503, "text/plain", "bridge busy");
     return;
   }
-  if (!this->parent_->experimental_models()) {
-    request->send(403, "text/plain", "modbus_rtu is experimental; set experimental_models: true in YAML");
-    return;
-  }
-  if (mode != "modbus" || model.empty() || model.size() >= 24) {
-    request->send(400, "text/plain", "need mode=nibe|modbus and a modbus model");
-    return;
-  }
-  bool ok = false;  // must be a transports entry, not just any catalog model
-  for (uint8_t i = 0; i < HW_MODELS_N && !ok; i++) {
-    if (model != HW_MODELS[i].name) continue;
-    if (!HW_MODELS[i].stable && !this->parent_->experimental_models()) continue;
-    for (uint8_t t = 0; t < HW_TRANSPORTS_N; t++)
-      if (HW_TRANSPORTS[t].model_idx == i) { ok = true; break; }
-  }
-  if (!ok) {
-    request->send(400, "text/plain", "unknown modbus model");
-    return;
-  }
-  if (!this->parent_->save_mode(1, model.c_str())) {
-    request->send(500, "text/plain", "save failed");
-    return;
-  }
-  this->parent_->revoke_control_grant();
-  request->send(200, "text/plain", "saved,reboot");
+  request->send(cmd->http_status, "text/plain", cmd->http_body.c_str());
 }
 void HeatWhisperPickerHandler::handleBody(AsyncWebServerRequest *request, uint8_t *data, size_t len, size_t index,
                                           size_t total) {

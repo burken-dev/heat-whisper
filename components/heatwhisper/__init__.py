@@ -151,6 +151,12 @@ async def to_code(config):
     # ponytail: factory sensors carry delta/throttle filters but no YAML
     # sensor platform exists to trigger it — define what sensor codegen would.
     cg.add_define("USE_SENSOR_FILTER")
+    try:
+        from esphome.components import ota as ota_comp
+        if hasattr(ota_comp, "request_ota_state_listeners"):
+            ota_comp.request_ota_state_listeners()
+    except ImportError:
+        pass
     await uart.register_uart_device(var, config)
     cg.add_define("HW_FW_VERSION", resolve_fw_version())
     if "flow_control_pin" in config:

@@ -18,7 +18,7 @@ def calc_crc(data: bytes) -> int:
 # C1: round-robin — zero-alloc index over polled_ + nibe::encode_poll + priority readback + guarded wire debug
 def test_poll_round_robin_cycles():
     assert "reads_" not in HDR and "reads_" not in CPP
-    assert "priority_read_addr_" in HDR and "priority_read_addr_" in CPP
+    assert "priority_polls_" in HDR and "priority_polls_" in CPP
     on_frame = CPP.split("void HeatWhisperComponent::on_frame_(", 1)[1].split("void HeatWhisperComponent::set_poll_registers(", 1)[0]
     assert "nibe::encode_poll(" in on_frame
     assert "polled_[poll_idx_" in on_frame
@@ -64,7 +64,6 @@ def test_5c_escape_squeeze():
         if f[i] == 0x5C and f[i + 1] == 0x5C:
             del f[i]
             f[4] -= 1
-            continue
         i += 1
     assert f[4] == 4
     assert bytes(f[5:-1]) == raw_payload
@@ -74,6 +73,8 @@ def test_5c_escape_squeeze():
     f[-1] = c2  # recompute like reference
     assert calc_crc(bytes(f)) == f[f[4] + 5]
     assert "f[i] == 0x5C" in NIBE_H  # squeeze loop present
+    escape_loop = NIBE_H.split("f[i] == 0x5C && f[i + 1] == 0x5C")[1].split("if (f.size()")[0]
+    assert "continue;" not in escape_loop
 
 
 # I1: 0x62 routed through same decoder as 0x68/0x6A

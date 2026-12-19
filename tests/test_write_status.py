@@ -229,7 +229,7 @@ struct TestHW : HeatWhisperComponent {
   using HeatWhisperComponent::poll_idx_;
   using HeatWhisperComponent::poll_one_;
   using HeatWhisperComponent::polled_;
-  using HeatWhisperComponent::priority_read_addr_;
+  using HeatWhisperComponent::priority_polls_;
   using HeatWhisperComponent::record_bus_success_;
   using HeatWhisperComponent::retry_;
   using HeatWhisperComponent::writes_;
@@ -300,6 +300,36 @@ int main() {
     stub_millis += 1000;
     hw.on_value(47011, 6.0f);  // restore healthy bus & verify terminal failure stays failed
     assert_text(hw, "failed");
+
+    // NIBE 0x6C write response: 0x01 transitions SENT -> ACCEPTED, 0x00 transitions SENT -> FAILED
+    // and leaves last_raw_ unchanged so the same value can be retried cleanly.
+    hw.queue_write(47011, 7);
+    send_nibe_write(hw);
+    assert_text(hw, "sent");
+    std::vector<uint8_t> wr_ok = {0x5C, 0x00, 0x20, 0x6C, 0x01, 0x01, 0x00};
+    wr_ok.back() = nibe::calc_crc_5c(wr_ok.data());
+    stub_tx_bytes.clear();
+    hw.on_frame_(wr_ok.data(), (uint8_t) wr_ok.size());
+    assert(stub_tx_bytes == std::vector<uint8_t>{0x06});
+    assert_text(hw, "accepted");
+    hw.on_value(47011, 7.0f);
+    assert_text(hw, "confirmed");
+
+    hw.queue_write(47011, 8);
+    send_nibe_write(hw);
+    assert_text(hw, "sent");
+    std::vector<uint8_t> wr_rej = {0x5C, 0x00, 0x20, 0x6C, 0x01, 0x00, 0x00};
+    wr_rej.back() = nibe::calc_crc_5c(wr_rej.data());
+    stub_tx_bytes.clear();
+    hw.on_frame_(wr_rej.data(), (uint8_t) wr_rej.size());
+    assert(stub_tx_bytes == std::vector<uint8_t>{0x06});
+    assert_text(hw, "failed");
+    // Retry of rejected value 8 must enqueue (pop_sent did not poison last_raw_).
+    hw.queue_write(47011, 8);
+    assert(hw.writes_.size() == 1);
+    send_nibe_write(hw);
+    hw.on_value(47011, 8.0f);
+    assert_text(hw, "confirmed");
   }
 
   // Modbus: ACK is acceptance, not readback confirmation.
@@ -418,7 +448,7 @@ int main() {
     assert(sw.publish_count == 1 && sw.state);
   }
 
-  // Zero-alloc NIBE 0x69 round-robin over polled_, empty-poll fallback, and post-write priority_read_addr_.
+  // Zero-alloc NIBE 0x69 round-robin over polled_, empty-poll fallback, and post-write priority_reads_.
   {
     TestHW hw;
     enable_control(hw, false);
@@ -433,25 +463,35 @@ int main() {
     // With polled_ populated, 0x69 cycles round-robin without altering polled_.
     hw.set_poll_registers({40004, 40008, 40004});
     assert(hw.polled_.size() == 2);
-    uint8_t p1[6], p2[6], p3[6];
+    uint8_t p1[6], p2[6], p3[6], p4[6];
     nibe::encode_poll(40004, p1);
     nibe::encode_poll(40008, p2);
     nibe::encode_poll(47011, p3);
+    nibe::encode_poll(48132, p4);
 
     stub_tx_bytes.clear();
     hw.on_frame_(poll_slot.data(), (uint8_t)poll_slot.size());
     assert(stub_tx_bytes == std::vector<uint8_t>(p1, p1 + 6));
     assert(hw.poll_idx_ == 1);
 
-    // A 0x6B write sets priority_read_addr_, so the next 0x69 polls 47011 without advancing poll_idx_.
+    // Back-to-back 0x6B writes push both addresses into priority_polls_, and enqueueing the second
+    // write while the first is SENT does not clobber the first write's SENT diagnostic.
     hw.queue_write(47011, 5);
     send_nibe_write(hw);
-    assert(hw.priority_read_addr_ == 47011);
+    assert(hw.priority_polls_.size() == 1 && hw.priority_polls_.front() == 47011);
+    hw.queue_write(48132, 2);
+    assert_text(hw, "sent");
+    assert(hw.last_write_addr() == 47011);
+    send_nibe_write(hw);
+    assert(hw.priority_polls_.size() == 2);
 
     stub_tx_bytes.clear();
     hw.on_frame_(poll_slot.data(), (uint8_t)poll_slot.size());
     assert(stub_tx_bytes == std::vector<uint8_t>(p3, p3 + 6));
-    assert(hw.priority_read_addr_ == 0);
+    stub_tx_bytes.clear();
+    hw.on_frame_(poll_slot.data(), (uint8_t)poll_slot.size());
+    assert(stub_tx_bytes == std::vector<uint8_t>(p4, p4 + 6));
+    assert(hw.priority_polls_.empty());
     assert(hw.poll_idx_ == 1);
 
     // Subsequent 0x69 resumes normal round-robin at index 1 (40008), then wraps to 40004.

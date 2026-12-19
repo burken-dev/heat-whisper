@@ -124,6 +124,8 @@ def _assert_universal(config, *, public_update):
     assert "web_server" not in config
     assert "captive_portal" not in config
     assert "ap" not in config["wifi"]
+    assert config["wifi"]["reboot_timeout"] == "0s"
+    assert config["api"]["reboot_timeout"] == "0s"
 
     buttons = [item.get("name") for item in config.get("button", [])]
     assert "Restart HeatWhisper" in buttons
@@ -166,6 +168,8 @@ def _assert_hardened(config, *, native_ota=True):
     assert not config.get("update")
     assert "captive_portal" not in config
     assert "ap" not in config["wifi"]
+    assert config["wifi"]["reboot_timeout"] == "0s"
+    assert config["api"]["reboot_timeout"] == "0s"
 
 
 @pytest.mark.parametrize("board", ESP_BOARDS)
@@ -334,3 +338,8 @@ def test_schema_reserves_picker_httpd_clients(monkeypatch):
     cfg = {"protocol": "nibe"}
     assert hw_init._consume_picker_sockets(cfg) is cfg
     assert recorded == [(3, "heatwhisper")]
+
+
+def test_esp_boards_configure_1024_byte_uart_rx_buffer(universal_configs):
+    for board in ESP_BOARDS:
+        assert universal_configs[board]["uart"][0]["rx_buffer_size"] == 1024
