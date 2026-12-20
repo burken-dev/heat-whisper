@@ -17,15 +17,11 @@ COMPILED_NIBE_MODELS = [
     "F370", "F470", "F730", "F750",
     "VVM225", "VVM310", "VVM320", "VVM325", "VVM500",
 ]
-REFERENCE_ONLY_MODELS = [
-    "Daikin_Altherma3", "Dimplex_WPM", "HMA60", "Lambda_EUL",
-    "Mitsubishi_Ecodan", "S1255", "SHK200S", "SMO40", "STAR12",
-    "TehowattiAir", "Thermia_Genesis", "VPK8R", "VVMS320",
-]
+REFERENCE_ONLY_MODELS = ["SMO40"]
 
-# One HwMeta row: {addr,factor,size,rw,min,max,fc,wo,title_idx,unit_idx,dc,uom,sc,hint_kind,opts_idx}
+# One HwMeta row: {addr,factor,size,rw,min,max,title_idx,unit_idx,dc,uom,sc,hint_kind,opts_idx}
 ROW_RE = re.compile(
-    r'\{(\d+),(-?\d+),(\d+),(\d+),(-?\d+),(-?\d+),(\d+),(\d+),'
+    r'\{(\d+),(-?\d+),(\d+),(\d+),(-?\d+),(-?\d+),'
     r'(\d+),(\d+),(\d+),(\d+),(\d+),(-?\d+),(\d+)\}')
 
 
@@ -66,9 +62,7 @@ def _real_models():
 @pytest.fixture(scope="module")
 def real_hdr():
     hints = json.load(open(os.path.join(TDIR, "entity_hints.json")))
-    transports = {k: v for k, v in json.load(open(os.path.join(TDIR, "transports.json"))).items()
-                  if not k.startswith("_")}
-    return generate_catalog_header(_real_models(), hints, transports)
+    return generate_catalog_header(_real_models(), hints)
 
 
 def test_normalize_model():
@@ -109,27 +103,37 @@ def test_catalog_compacts_strings_into_shared_pool():
     assert '"BT1 Outdoor"' not in block
     assert re.fullmatch(r"\d+(,\d+)*", block)
     pool = hdr.split("HW_META_POOL[] = {", 1)[1].split("};", 1)[0]
-    assert re.search(r"\{40004,10,3,0,-500,500,3,0,\d+,\d+,", pool)
+    assert re.search(r"\{40004,10,3,0,-500,500,\d+,\d+,", pool)
 
 
 def test_f750_40018_is_readonly_hot_gas(real_hdr):
     r = _row(real_hdr, "HW_MODEL_F750", 40018)
     assert int(r[3]) == TIER_RO
-    assert _text(real_hdr, r, 8) == "EB100-EP14-BT14 Hot Gas Temp"
+    assert _text(real_hdr, r, 6) == "EB100-EP14-BT14 Hot Gas Temp"
 
 
-def test_vvms320_40018_is_writable_degree_minutes(real_hdr):
-    r = _row(real_hdr, "HW_MODEL_VVMS320", 40018)
-    assert int(r[3]) == TIER_ADVANCED
-    assert _text(real_hdr, r, 9) == "GM"
-    assert (int(r[1]), int(r[2]), int(r[4]), int(r[5])) == (10, 3, -30000, 30000)
+def test_per_model_40018_scope_isolation():
+    models = {
+        "F750": [{"register": "40018", "factor": 10, "size": "s16", "mode": "R",
+                  "titel": "EB100-EP14-BT14 Hot Gas Temp", "unit": "°C"}],
+        "OTHER": [{"register": "40018", "factor": 10, "size": "s16", "mode": "R/W",
+                   "titel": "Degree Minutes", "unit": "GM", "min": "-30000", "max": "30000"}],
+    }
+    hdr = generate_catalog_header(models, {})
+    r_f750 = _row(hdr, "HW_MODEL_F750", 40018)
+    r_other = _row(hdr, "HW_MODEL_OTHER", 40018)
+    assert int(r_f750[3]) == TIER_RO
+    assert _text(hdr, r_f750, 6) == "EB100-EP14-BT14 Hot Gas Temp"
+    assert int(r_other[3]) == TIER_ADVANCED
+    assert _text(hdr, r_other, 7) == "GM"
+    assert (int(r_other[1]), int(r_other[2]), int(r_other[4]), int(r_other[5])) == (10, 3, -30000, 30000)
 
 
 def test_f1345_40011_keeps_own_readonly_s16(real_hdr):
     r = _row(real_hdr, "HW_MODEL_F1345", 40011)
     assert int(r[3]) == TIER_RO
-    assert (int(r[1]), int(r[2])) == (10, 3)  # s16, not VVMS320's writable s32
-    assert _text(real_hdr, r, 8) == "EB100-EP15-BT3 Return temp"
+    assert (int(r[1]), int(r[2])) == (10, 3)
+    assert _text(real_hdr, r, 6) == "EB100-EP15-BT3 Return temp"
 
 
 def test_no_global_meta_table(real_hdr):
@@ -147,7 +151,7 @@ def test_fallback_meta_all_readonly(real_hdr):
     r = _row(real_hdr, "HW_FALLBACK_META", 43009)
     assert (int(r[1]), int(r[2]), int(r[4]), int(r[5])) == (10, 3, 0, 0)
     r = _row(real_hdr, "HW_FALLBACK_META", 40004)
-    assert _text(real_hdr, r, 8) == "BT1 Outdoor Temperature"
+    assert _text(real_hdr, r, 6) == "BT1 Outdoor Temperature"
 
 
 def test_fallback_without_reference_model_stays_conservative():
@@ -157,9 +161,9 @@ def test_fallback_without_reference_model_stays_conservative():
     assert [int(r[0]) for r in rows] == sorted(DEFAULT_SENSORS)
     assert all(int(r[3]) == TIER_RO for r in rows)
     r = _row(hdr, "HW_FALLBACK_META", 40004)
-    assert tuple(int(v) for v in r[:8]) == (40004, 1, 3, 0, 0, 0, 3, 0)
-    assert _text(hdr, r, 8) == "Register 40004"
-    assert _text(hdr, r, 9) == "" and _text(hdr, r, 14) == ""
+    assert tuple(int(v) for v in r[:6]) == (40004, 1, 3, 0, 0, 0)
+    assert _text(hdr, r, 6) == "Register 40004"
+    assert _text(hdr, r, 7) == "" and _text(hdr, r, 12) == ""
 
 
 def test_conflicting_rows_same_model_raise():
@@ -182,17 +186,17 @@ def test_identical_duplicate_rows_dedupe():
 
 
 def test_model_rows_sorted_by_address(real_hdr):
-    for name in ("HW_MODEL_F750", "HW_MODEL_VVMS320", "HW_MODEL_F1345"):
+    for name in ("HW_MODEL_F750", "HW_MODEL_SMO40", "HW_MODEL_F1345"):
         addrs = [int(r[0]) for r in _rows(real_hdr, name)]
         assert addrs == sorted(set(addrs))
 
 
 def test_hint_metadata_lives_in_model_rows(real_hdr):
     r = _row(real_hdr, "HW_MODEL_F750", 47041)
-    assert int(r[13]) == 3 and _text(real_hdr, r, 14) == "0:Eco;1:Normal;2:Luxury;4:Smart"
-    assert int(_row(real_hdr, "HW_MODEL_F750", 47371)[13]) == 2
+    assert int(r[11]) == 3 and _text(real_hdr, r, 12) == "0:Eco;1:Normal;2:Luxury;4:Smart"
+    assert int(_row(real_hdr, "HW_MODEL_F750", 47371)[11]) == 2
     r = _row(real_hdr, "HW_MODEL_F750", 40004)
-    assert int(r[13]) == -1 and _text(real_hdr, r, 14) == ""
+    assert int(r[11]) == -1 and _text(real_hdr, r, 12) == ""
 
 
 def test_generate_catalog_header_layout():
@@ -209,23 +213,23 @@ def test_generate_catalog_header_layout():
     assert "struct HwModel { const char *name; const uint16_t *meta_idx; uint16_t meta_n; uint8_t stable; };" in hdr
     assert '{"F750",HW_MODEL_F750,2,1}' in hdr
     r = _row(hdr, "HW_MODEL_F750", 40004)
-    assert tuple(int(v) for v in r[:8]) == (40004, 10, 3, 0, -500, 500, 3, 0)
-    assert _text(hdr, r, 8) == "BT1 Outdoor Temperature"
-    assert _text(hdr, r, 9) == "°C"
+    assert tuple(int(v) for v in r[:6]) == (40004, 10, 3, 0, -500, 500)
+    assert _text(hdr, r, 6) == "BT1 Outdoor Temperature"
+    assert _text(hdr, r, 7) == "°C"
     assert "0:Eco;1:Normal" in hdr
 
 
 def test_generate_catalog_header_unknown_size_falls_back_to_s16():
-    models = {"VVMS320": [
+    models = {"SMO40": [
         {"register": "31561", "factor": "1", "size": "", "mode": "R",
          "titel": "Datum periodisk varmvatten", "unit": "", "min": "", "max": ""}]}
     hdr = generate_catalog_header(models, {})
-    assert "{31561,1,3,0,0,0,3,0," in hdr
-    assert '{"VVMS320",HW_MODEL_VVMS320,1,0}' in hdr
+    assert "{31561,1,3,0,0,0," in hdr
+    assert '{"SMO40",HW_MODEL_SMO40,1,0}' in hdr
 
 
-def test_experimental_28_model_catalog_keeps_stable_flags_and_per_model_scopes(real_hdr):
-    assert "HW_MODELS_N = 28" in real_hdr
+def test_experimental_16_model_catalog_keeps_stable_flags_and_per_model_scopes(real_hdr):
+    assert "HW_MODELS_N = 16" in real_hdr
     block = real_hdr.split("HW_MODELS[] = {", 1)[1].split("};", 1)[0]
     for name in REFERENCE_ONLY_MODELS:
         want = normalize_model(name)

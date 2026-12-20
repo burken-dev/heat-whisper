@@ -15,6 +15,7 @@
 namespace esphome {
 namespace heatwhisper {
 class HeatWhisperComponent;
+struct PickerCommand;
 class HeatWhisperPickerHandler final : public AsyncWebHandler, public Component {
  public:
   HeatWhisperPickerHandler(web_server_base::WebServerBase *base, HeatWhisperComponent *parent)
@@ -39,7 +40,10 @@ class HeatWhisperPickerHandler final : public AsyncWebHandler, public Component 
   void handle_mode_save_(AsyncWebServerRequest *request);
   void handle_control_enable_(AsyncWebServerRequest *request);
   void handle_control_disable_(AsyncWebServerRequest *request);
+  bool require_post_access_(AsyncWebServerRequest *request, bool check_claimed = true) const;
+  void dispatch_cmd_(AsyncWebServerRequest *request, std::shared_ptr<PickerCommand> cmd) const;
 #ifdef HW_HAS_WEB_OTA
+  void reset_ota_session_(bool abort_backend = true);
   void handle_ota_upload_response_(AsyncWebServerRequest *request);
   std::mutex ota_mu_;
   ota::OTABackendPtr ota_backend_;

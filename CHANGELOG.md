@@ -15,17 +15,20 @@ All notable changes to HeatWhisper are documented in this file.
 
 ### Reliability & Correctness (P0)
 
-- Write lifecycle tracker (`HeatWhisper Last Write Register`, `HeatWhisper Last Write Status`) only reports `CONFIRMED` on real register readback, never on speculative transmit/ACK.
-- Rollover-safe bus freshness (`HeatWhisper Bus Healthy`, `HeatWhisper Bus Age Seconds`) marks telemetry `Unavailable` and blocks writes after 120s without fresh NIBE frames (30s for Modbus-RTU), recovering cleanly even on identical values.
+- Write lifecycle tracker (`HeatWhisper Last Write Register`, `HeatWhisper Last Write Status`) tracks `pending` → `sent` → `accepted` (`0x6C`) → `confirmed` on real register readback, never on speculative transmit/ACK, with per-register **60-second EEPROM write cooldown** and `0x6C status=0x00` failure handling.
+- Rollover-safe bus freshness (`HeatWhisper Bus Healthy`, `HeatWhisper Bus Age Seconds`) marks telemetry `Unavailable` and blocks writes after 120s without fresh NIBE frames, recovering cleanly even on identical values. Unconnected probe sentinels (`0x8000` / `0x80`) decode as `NAN` (`Unavailable`) instead of `-3276.8 °C`.
+- Hardware & bridge hardening: `rx_buffer_size: 1024` on ESP32/S3 RS485 UART, 1.2 ms post-TX direction turnaround, thread-safe ESP-IDF picker command dispatch with 3 httpd sockets, atomic NVS `sync()`, physical 10s `GPIO0` `BOOT`-button pairing/control reset (ESP32/S3), and self-hosted `esp-web-tools@10.5.2`.
+- 1-restart **Enable Control + Smart Optimizer Preset** (`preset=optimizer`) atomically enables `CONTROL` and exposes `{47011, 47041, 47370, 47371, 47387, 48132}` writable while keeping `43005` read-only in a single reboot.
 - Startup alarm reset removed; `Reset Heat Pump Alarm` is explicit, `CONTROL` + native NIBE (`protocol 0`) + healthy-bus gated.
 - One-shot exception after firmware updates: a reboot armed by a completed OTA automatically clears a latched alarm only when the live `45001` reading is exactly `251` (MODBUS40 comm loss); any other alarm is left for the user, and ordinary boots never auto-reset.
 - Unified ESPHome node identity (`name: heat-whisper`, `friendly_name: HeatWhisper`) across ESP32, ESP32-S3 RS485, and Pico W boards; first known `0x6D` model discovery triggers one automatic reboot from fallback mode.
 
 ### Validation, Scope & Documentation (P1)
 
-- Explicit `NIBE_STABLE_MODELS` scope (`F1145`, `F1155`, `F1245`, `F1255`, `F1345`, `F1355`, `F370`, `F470`, `F730`, `F750`, `VVM225`, `VVM310`, `VVM320`, `VVM325`, `VVM500`) and `experimental_models: true` gate for Modbus-RTU and other models.
-- Content-addressed `HW_META_POOL[]` catalog deduplication keeping even 28-model experimental builds well within ESP32 and Pico W flash budgets.
-- Deterministic register-map validator (`scripts/validate_register_maps.py`) and provenance ledger (`components/heatwhisper/models/PROVENANCE.md`).
+- Focused v1 scope on native NIBE `0x20` MODBUS40 (`NIBE_STABLE_MODELS`: 15 F/VVM models plus `experimental_models: true` gate for `SMO40`); removed broken `modbus_rtu` master code and 12 unverified/OEM/S-series maps.
+- Modular 4-file C++ architecture (`heatwhisper.cpp`, `nibe_bus.cpp`, `picker_handler.cpp`, `ota_upload.cpp`, each ≤ 650 lines) and deterministic gzipped web UI (`picker.html` → `picker_ui.h`).
+- Content-addressed `HW_META_POOL[]` catalog deduplication (`inline constexpr` across multi-TU builds) keeping firmware well within ESP32 and Pico W flash budgets.
+- Deterministic register-map validator (`scripts/validate_register_maps.py`), clean-room NIBE ModbusManager CSV validator (`scripts/diff_modbus_manager_csv.py`), provenance ledger (`components/heatwhisper/models/PROVENANCE.md`), and clean-room `docs/protocol-references.md` (with third-party PDFs/sources removed and superseded pre-v1.0 specs archived).
 - Pure NIBE framing/decode helpers extracted into `components/heatwhisper/nibe.h` with synthetic fixture replay tests and physical hardware-in-loop checklist (`docs/testing/hardware-in-loop.md`).
 - Pinned Home Assistant entity contracts for EffektGuard, EnergyWizard, and EMHASS (`docs/integrations/`), plus compatibility matrix (`docs/nibe-compatibility.md`), `CONTRIBUTING.md`, `SECURITY.md`, and issue/PR templates.
 

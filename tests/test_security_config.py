@@ -124,6 +124,8 @@ def _assert_universal(config, *, public_update):
     assert "web_server" not in config
     assert "captive_portal" not in config
     assert "ap" not in config["wifi"]
+    assert config["wifi"]["reboot_timeout"] == "0s"
+    assert config["api"]["reboot_timeout"] == "0s"
 
     buttons = [item.get("name") for item in config.get("button", [])]
     assert "Restart HeatWhisper" in buttons
@@ -166,6 +168,8 @@ def _assert_hardened(config, *, native_ota=True):
     assert not config.get("update")
     assert "captive_portal" not in config
     assert "ap" not in config["wifi"]
+    assert config["wifi"]["reboot_timeout"] == "0s"
+    assert config["api"]["reboot_timeout"] == "0s"
 
 
 @pytest.mark.parametrize("board", ESP_BOARDS)
@@ -305,21 +309,21 @@ def test_hardened_pico_rejects_native_ota(tmp_path, component_source):
     assert "Pico W" in out
 
 
-def test_modbus_rtu_requires_experimental_models(tmp_path, component_source):
+def test_experimental_smo40_and_removed_modbus_protocol(tmp_path, component_source):
     out_denied = _resolve(_write_fixture(
-        tmp_path / "modbus-denied", "heatwhisper_esp32.yaml", "universal", component_source,
+        tmp_path / "modbus-removed", "heatwhisper_esp32.yaml", "universal", component_source,
         include_ota_update=True,
         extra="heatwhisper:\n  protocol: modbus_rtu\n  model: F750\n",
     ), valid=False)
-    assert "experimental_models" in out_denied
+    assert "protocol" in out_denied
 
     cfg_ok = _resolve(_write_fixture(
-        tmp_path / "modbus-allowed", "heatwhisper_esp32.yaml", "universal", component_source,
+        tmp_path / "smo40-allowed", "heatwhisper_esp32.yaml", "universal", component_source,
         include_ota_update=True,
-        extra="heatwhisper:\n  protocol: modbus_rtu\n  model: F750\n  experimental_models: true\n",
+        extra="heatwhisper:\n  experimental_models: true\n  model: SMO40\n",
     ), valid=True)
-    assert cfg_ok["heatwhisper"]["protocol"] == "modbus_rtu"
     assert cfg_ok["heatwhisper"]["experimental_models"] is True
+    assert cfg_ok["heatwhisper"]["model"] == "SMO40"
 
 
 def test_schema_reserves_picker_httpd_clients(monkeypatch):
@@ -334,3 +338,29 @@ def test_schema_reserves_picker_httpd_clients(monkeypatch):
     cfg = {"protocol": "nibe"}
     assert hw_init._consume_picker_sockets(cfg) is cfg
     assert recorded == [(3, "heatwhisper")]
+
+
+def test_esp_boards_configure_1024_byte_uart_rx_buffer(universal_configs):
+    for board in ESP_BOARDS:
+        assert universal_configs[board]["uart"][0]["rx_buffer_size"] == 1024
+
+
+def test_esp_boards_include_boot_button_pairing_recovery(universal_configs, hardened_configs):
+    for resolved in (universal_configs, hardened_configs):
+        for board in ESP_BOARDS:
+            boot = next(
+                (b for b in resolved[board].get("binary_sensor", [])
+                 if b.get("id") == "heatwhisper_boot_recovery"),
+                None,
+            )
+            assert boot is not None, f"{board} missing heatwhisper_boot_recovery"
+            assert boot["platform"] == "gpio"
+            assert boot["internal"] is True
+            assert boot["pin"]["number"] in (0, "GPIO0")
+            assert boot["pin"]["inverted"] is True
+            assert any(f.get("delayed_on") in ("10s", 10000) for f in boot.get("filters", []))
+        pico_boots = [
+            b for b in resolved["heatwhisper_pico_w.yaml"].get("binary_sensor", [])
+            if b.get("id") == "heatwhisper_boot_recovery"
+        ]
+        assert pico_boots == []

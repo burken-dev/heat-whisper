@@ -8,12 +8,11 @@ This guide pins the entity contract between HeatWhisper and [EffektGuard](https:
 
 1. Browser-flash the universal image ([Stable](https://burken-dev.github.io/heat-whisper/) / [Beta](https://burken-dev.github.io/heat-whisper/beta/)).
 2. Configure Wi-Fi via **Improv over USB** (there is no fallback AP or captive portal).
-3. Power down the heat pump, wire RS485 + 12V, enable **MODBUS 40** in pump service menu **5.2**, and power up (first known `0x6D` announcement auto-reboots once to expose the 17 model-supported default sensors).
-4. Within 15 minutes of boot, click **Add** in Home Assistant → ESPHome to provision automatic Noise API encryption (`CLAIMED` mode).
+3. Always isolate 230/400 V mains power before opening the pump cover, wire RS485 + 12V to `AA3-X4` (wall-mount outside the metal chassis for reliable 2.4 GHz Wi-Fi), enable **MODBUS 40** in pump service menu **5.2** (or **5.2.4** on `F1345`/`F1355`/`SMO 40`/`VVM`, controller firmware `> 3000`; unconnected RMU systems OFF), and power up (first known `0x6D` announcement auto-reboots once to expose the 17 model-supported default sensors).
+4. Within 15 minutes of boot, click **Add** in Home Assistant → ESPHome to provision automatic Noise API encryption (`CLAIMED` mode; hold `BOOT` on ESP32/ESP32-S3 for 10s to reopen pairing if needed).
 5. Turn ON **Unlock Register Picker** on the HeatWhisper device in Home Assistant (auto-locks after 15 minutes).
-6. Open `http://<node>/heatwhisper/registers`, confirm the pump model/protocol/firmware checkbox, click **Enable Heat Pump Control**, and press **Restart HeatWhisper** in Home Assistant (`CONTROL` mode).
-7. Turn ON **Unlock Register Picker** again, uncheck **Read-only (sensor)** on `47011` (and `48132` if hot-water boost control is wanted), click **Save**, and press **Restart HeatWhisper**.
-8. Configure EffektGuard to point at the entities below.
+6. Open `http://<node>/heatwhisper/registers`, confirm the pump model/protocol/firmware checkbox, click **Enable Control + Smart Optimizer Preset (1 restart)** (which atomically enables `CONTROL` and marks `47011`, `47041`, `47370`, `47371`, `47387`, `48132` writable while keeping `43005` read-only in a single reboot — or enable `CONTROL` manually and pick registers afterward), then press **Restart HeatWhisper** in Home Assistant.
+7. Configure EffektGuard to point at the entities below.
 
 ## Pinned Entity Contract
 
@@ -34,8 +33,8 @@ Writable entities (`number.*`, `select.*`, `switch.heatwhisper_allow_*`, `switch
 ## Operational Warnings
 
 - **NIBE Smart Control / MyUplink conflicts:** Do not run NIBE Smart Control (Smart Price Adaption / Weather Control) concurrently with EffektGuard on overlapping offsets or hot-water targets.
-- **Stale `Unavailable` handling:** If the RS485 bus stalls (`120s` NIBE / `30s` Modbus-RTU), `HeatWhisper Bus Healthy` turns OFF, sensors become `Unavailable`, and HeatWhisper drops queued writes. Ensure EffektGuard treats `unavailable`/`unknown` cleanly rather than writing recovery spikes.
-- **EEPROM wear protection:** Keep offset adjustments spaced in hours (15–60 min minimum cadence for genuinely changing values). HeatWhisper deduplicates identical writes and coalesces queued updates, so only changing values trigger EEPROM writes on the pump.
+- **Stale `Unavailable` handling:** If the RS485 bus stalls (`120s` NIBE), `HeatWhisper Bus Healthy` turns OFF, sensors become `Unavailable`, and HeatWhisper drops queued writes. Ensure EffektGuard treats `unavailable`/`unknown` cleanly rather than writing recovery spikes.
+- **EEPROM wear protection:** Keep offset adjustments spaced in hours (15–60 min minimum cadence for genuinely changing values). HeatWhisper deduplicates identical writes, coalesces pending updates in RAM, and enforces a **60-second per-register write cooldown**, so only settled changing values hit the pump's EEPROM.
 
 ## Manual Verification Log
 

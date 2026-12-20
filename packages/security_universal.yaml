@@ -3,6 +3,7 @@
 # entity-control UI, no network firmware upload OTA, no fallback AP/captive portal.
 api:
   encryption: {}
+  reboot_timeout: 0s
 provisioning:
   timeout: 15min
 improv_serial:

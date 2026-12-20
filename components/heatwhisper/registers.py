@@ -8,6 +8,7 @@ CATALOG_MODELS = (
     "VVM225", "VVM310", "VVM320", "VVM325", "VVM500",
 )
 NIBE_STABLE_MODELS = CATALOG_MODELS
+NIBE_EXPERIMENTAL_MODELS = ("SMO40",)
 DEFAULT_SENSORS = [40004, 40008, 40012, 40013, 40014, 40033,
                    43009, 43084, 43086, 45001]
 DEFAULT_ENABLED = sorted(DEFAULT_SENSORS + [43005, 47011, 47041, 47370,
@@ -43,13 +44,10 @@ STANDARD_CONTROL_REGS = frozenset({
     49358, 49359, 49360, 49361, 49362, 49363, 49364, 49365, 49366,
     # Holiday, smart home room control, silent mode max speed
     48043, 48976, 49282,
-    # S-series HW demand
-    40056,
 })
 
 HIGH_RISK_REGS = frozenset({
     # Min/Max supply temperature limits (underfloor / pipe over-temp risk)
-    40034, 40036,
     47012, 47013, 47014, 47015, 47016, 47017, 47018, 47019,
     48495, 48496, 48497, 48498, 48499, 48500, 48501, 48502,
     # Floor drying program (multi-day high-temp baking)
@@ -60,9 +58,9 @@ HIGH_RISK_REGS = frozenset({
     # Electrical safety: fuse size & max internal additive power
     47212, 47214, 48914, 49225,
     # Periodic HW / Legionella disinfection
-    40065, 40066, 47046, 47050, 47051,
+    47046, 47050, 47051,
     # Operational modes, pump modes, manual pump speeds & brine freeze protection
-    40021, 40068, 40069, 42097, 44323,
+    42097, 44323,
     47137, 47138, 47139,
     47380, 47381, 47382, 47383, 48944,
     47413, 47414, 47415, 47416, 47417, 47418,
@@ -77,7 +75,6 @@ HIGH_RISK_REGS = frozenset({
     # Compressor & additive DM start/step thresholds
     47206, 47209, 47210, 48072, 49228, 49229, 49294,
     # Bus / accessory & alarm behavior config (can break MODBUS40 or disable alarm protection)
-    40196, 40197, 41020, 41031,
     47365, 47366, 47367, 47368,
     47388, 47389,
     48852, 48889,
@@ -135,26 +132,11 @@ def state_class_for_unit(u):
 
 
 # Conservative decode reference for HW_FALLBACK_META: F1145 ships every
-# DEFAULT_SENSORS address and its factor/size/fc/wo match the majority of the
+# DEFAULT_SENSORS address and its factor/size match the majority of the
 # vendored NIBE maps; unknown models decode read-only with these fields.
 FALLBACK_REFERENCE_MODEL = "F1145"
 
-_FC_ALLOWED = (1, 2, 3, 4)
-_WO_CODES = {"ABCD": 0, "CDAB": 1}
-_PARITY_CODES = {"NONE": 0, "EVEN": 1, "ODD": 2}
 _HINT_KINDS = {"sensor": 0, "number": 1, "switch": 2, "select": 3}
-
-
-def _fc_of(r):
-    try:
-        fc = int(r.get("mb_fc", 3))
-    except (TypeError, ValueError):
-        return 3
-    return fc if fc in _FC_ALLOWED else 3
-
-
-def _wo_of(r):
-    return _WO_CODES.get(str(r.get("word_order", "ABCD")).upper(), 0)
 
 def normalize_model(name):
     return "".join(c for c in (name or "").upper() if c.isalnum())
@@ -181,18 +163,18 @@ def _meta_fields(r, hints, str_idx):
             SIZE_CODES.get(r.get("size") or "s16", SIZE_CODES["s16"]),
             register_tier(a, r.get("mode")),
             _num(r.get("min", 0)), _num(r.get("max", 0)),
-            _fc_of(r), _wo_of(r), title, unit, dc, uom, sc, kind, opts)
+            title, unit, dc, uom, sc, kind, opts)
 
 
 def _fmt_meta(f, pool_idx):
-    return (f"{{{f[0]},{f[1]},{f[2]},{f[3]},{f[4]},{f[5]},{f[6]},{f[7]},"
-            f"{pool_idx[f[8]]},{pool_idx[f[9]]},{f[10]},{f[11]},{f[12]},{f[13]},"
-            f"{pool_idx[f[14]]}}}")
+    return (f"{{{f[0]},{f[1]},{f[2]},{f[3]},{f[4]},{f[5]},"
+            f"{pool_idx[f[6]]},{pool_idx[f[7]]},{f[8]},{f[9]},{f[10]},{f[11]},"
+            f"{pool_idx[f[12]]}}}")
 
 
 def _model_rows(model, regs, hints, str_idx):
     # P0: metadata is model-scoped; a global merge let one model's R/W/bounds
-    # leak into another (F750 40018 hot-gas vs VVMS320 40018 degree-minutes).
+    # leak into another (F750 40018 hot-gas vs other models).
     rows = {}
     for r in regs:
         f = _meta_fields(r, hints, str_idx)
@@ -203,13 +185,12 @@ def _model_rows(model, regs, hints, str_idx):
     return [rows[a] for a in sorted(rows)]
 
 
-def generate_catalog_header(models, hints, transports=None, str_idx=None):
+def generate_catalog_header(models, hints, str_idx=None):
     # str_idx: codegen-time entity string indices {"uom": {unit: idx}, "dc": {dc: idx}}
     # (1-based, 0 = unset); None keeps every row zero = today's behavior.
     lines = ["#pragma once", '#include <stdint.h>',
-             "struct HwMeta { uint16_t addr; int16_t factor; uint8_t size; uint8_t rw; int32_t min; int32_t max; uint8_t fc; uint8_t wo; uint16_t title_idx; uint16_t unit_idx; uint8_t dc; uint8_t uom; uint8_t sc; int8_t hint_kind; uint16_t opts_idx; };",
-             "struct HwModel { const char *name; const uint16_t *meta_idx; uint16_t meta_n; uint8_t stable; };",
-             "struct HwTransport { uint8_t model_idx; uint32_t baud; uint8_t parity; uint8_t addr; uint8_t write_fc; };"]
+             "struct HwMeta { uint16_t addr; int16_t factor; uint8_t size; uint8_t rw; int32_t min; int32_t max; uint16_t title_idx; uint16_t unit_idx; uint8_t dc; uint8_t uom; uint8_t sc; int8_t hint_kind; uint16_t opts_idx; };",
+             "struct HwModel { const char *name; const uint16_t *meta_idx; uint16_t meta_n; uint8_t stable; };"]
     model_rows = []
     all_rows = []
     for m, regs in sorted(models.items()):
@@ -226,15 +207,15 @@ def generate_catalog_header(models, hints, transports=None, str_idx=None):
                            "titel": f"Register {a}", "unit": ""}
         f = list(_meta_fields(r, hints, str_idx))
         f[3] = TIER_RO
-        f[13], f[14] = -1, ""
+        f[11], f[12] = -1, ""
         frows.append(tuple(f))
-    strings = [""] + sorted({s for f in (all_rows + frows) for s in (f[8], f[9], f[14]) if s})
+    strings = [""] + sorted({s for f in (all_rows + frows) for s in (f[6], f[7], f[12]) if s})
     pool_idx = {s: i for i, s in enumerate(strings)}
-    lines.append("static const char * const HW_STRINGS[] = {" +
+    lines.append("inline constexpr const char * const HW_STRINGS[] = {" +
                  ",".join(f'"{_esc(s)}"' for s in strings) + "};")
-    lines.append(f"static const uint16_t HW_STRINGS_N = {len(strings)};")
+    lines.append(f"inline constexpr uint16_t HW_STRINGS_N = {len(strings)};")
     # Deduplicate identical HwMeta rows across models into HW_META_POOL[] so
-    # experimental 28-model builds fit flash without merging model scopes.
+    # multi-model builds fit flash without merging model scopes.
     meta_pool = []
     meta_pool_idx = {}
     for _, rows in model_rows:
@@ -242,33 +223,22 @@ def generate_catalog_header(models, hints, transports=None, str_idx=None):
             if f not in meta_pool_idx:
                 meta_pool_idx[f] = len(meta_pool)
                 meta_pool.append(f)
-    lines.append("static const HwMeta HW_META_POOL[] = {" +
+    lines.append("inline constexpr HwMeta HW_META_POOL[] = {" +
                  ",".join(_fmt_meta(f, pool_idx) for f in meta_pool) + "};")
-    lines.append(f"static const uint16_t HW_META_POOL_N = {len(meta_pool)};")
+    lines.append(f"inline constexpr uint16_t HW_META_POOL_N = {len(meta_pool)};")
     mrows = []
     stable_set = set(NIBE_STABLE_MODELS)
     for m, rows in model_rows:
         want = normalize_model(m)
         idxs = ",".join(str(meta_pool_idx[f]) for f in rows)
         stable = 1 if m in stable_set else 0
-        lines.append(f"static const uint16_t HW_MODEL_{want}[] = {{{idxs}}};")
+        lines.append(f"inline constexpr uint16_t HW_MODEL_{want}[] = {{{idxs}}};")
         mrows.append(f'{{"{m}",HW_MODEL_{want},{len(rows)},{stable}}}')
-    lines.append(f"static const HwModel HW_MODELS[] = {{{','.join(mrows)}}};")
-    lines.append(f"static const uint8_t HW_MODELS_N = {len(models)};")
-    lines.append(f"static const HwMeta HW_FALLBACK_META[] = {{{','.join(_fmt_meta(f, pool_idx) for f in frows)}}};")
-    lines.append(f"static const uint8_t HW_FALLBACK_META_N = {len(frows)};")
-    lines.append(f"static const uint16_t HW_DEFAULTS[] = {{{','.join(map(str, DEFAULT_ENABLED))}}};")
-    lines.append(f"static const uint8_t HW_DEFAULTS_N = {len(DEFAULT_ENABLED)};")
-    lines.append(f"static const uint8_t HW_MAX_SELECTION = {MAX_SELECTION};")
-    names = [m for m, _ in model_rows]  # same order as HW_MODELS rows
-    trows = []
-    for i, m in enumerate(names):
-        t = (transports or {}).get(m)
-        if t is None:
-            continue  # ponytail: no sidecar entry = no Modbus row, C++ treats as unsupported
-        trows.append(f"{{{i},{int(t.get('baud', 9600))},"
-                      f"{_PARITY_CODES.get(str(t.get('parity', 'NONE')).upper(), 0)},"
-                      f"{int(t.get('address', 1))},{int(t.get('write_fc', 16))}}}")
-    lines.append(f"static const HwTransport HW_TRANSPORTS[] = {{{','.join(trows)}}};")
-    lines.append(f"static const uint8_t HW_TRANSPORTS_N = {len(trows)};")
+    lines.append(f"inline constexpr HwModel HW_MODELS[] = {{{','.join(mrows)}}};")
+    lines.append(f"inline constexpr uint8_t HW_MODELS_N = {len(models)};")
+    lines.append(f"inline constexpr HwMeta HW_FALLBACK_META[] = {{{','.join(_fmt_meta(f, pool_idx) for f in frows)}}};")
+    lines.append(f"inline constexpr uint8_t HW_FALLBACK_META_N = {len(frows)};")
+    lines.append(f"inline constexpr uint16_t HW_DEFAULTS[] = {{{','.join(map(str, DEFAULT_ENABLED))}}};")
+    lines.append(f"inline constexpr uint8_t HW_DEFAULTS_N = {len(DEFAULT_ENABLED)};")
+    lines.append(f"inline constexpr uint8_t HW_MAX_SELECTION = {MAX_SELECTION};")
     return "\n".join(lines) + "\n"

@@ -2,7 +2,7 @@
 import json
 import os
 import subprocess
-from tests.test_runtime_catalog import STUBS
+from tests.test_runtime_catalog import COMPONENT_CPP_PATHS, STUBS
 
 REPO = os.path.join(os.path.dirname(__file__), "..")
 COMP = os.path.join(REPO, "components", "heatwhisper")
@@ -65,8 +65,9 @@ inline OTABackendPtr make_ota_backend() { return std::make_unique<FakeOTABackend
 """
 
 HARNESS = r"""
-#define HW_TEST_OTA_BACKEND 1
-#include "heatwhisper.cpp"
+#include "heatwhisper.h"
+#include "picker.h"
+#include "picker_ui.h"
 #include <algorithm>
 #include <cassert>
 #include <cstdio>
@@ -172,7 +173,7 @@ int main() {
   HeatWhisperPickerHandler handler(&wb, &hw);
   assert(!handler.isRequestHandlerTrivial());
 
-  // HTML exposes firmware upload UI & factory.bin guard.
+  // HTML exposes gzipped firmware upload UI.
   {
     AsyncWebServerRequest r;
     r.method_ = HTTP_GET;
@@ -180,10 +181,12 @@ int main() {
     assert(handler.canHandle(&r));
     handler.handleRequest(&r);
     assert(r.last_code_ == 200);
-    assert(r.last_body_.find("id=\"otabox\"") != std::string::npos);
-    assert(r.last_body_.find("/heatwhisper/ota/upload") != std::string::npos);
-    assert(r.last_body_.find(".factory.bin") != std::string::npos);
-    assert(r.last_body_.find("application/octet-stream") != std::string::npos);
+    assert(r.last_content_type_ == "text/html; charset=utf-8");
+    assert(r.last_headers_["Content-Encoding"] == "gzip");
+    assert(r.last_body_.size() == HW_PICKER_HTML_GZ_LEN);
+    assert(r.last_body_.size() >= 2 &&
+           (uint8_t) r.last_body_[0] == 0x1F &&
+           (uint8_t) r.last_body_[1] == 0x8B);
   }
 
   // UNCLAIMED rejects both unlock switch and OTA upload with 403.
@@ -415,8 +418,8 @@ def test_ota_upload_security_and_streaming(tmp_path):
     exe = tmp_path / "ota_upload_test"
     subprocess.run(
         ["g++", "-std=c++20", "-Wall", "-Wextra", "-Wno-unused-parameter",
-         "-DUSE_NETWORK", "-I", str(tmp_path), "-I", COMP,
-         str(tmp_path / "harness.cpp"), "-o", str(exe)],
+         "-DUSE_NETWORK", "-DHW_TEST_OTA_BACKEND=1", "-I", str(tmp_path), "-I", COMP,
+         str(tmp_path / "harness.cpp"), *COMPONENT_CPP_PATHS, "-o", str(exe)],
         check=True,
     )
     subprocess.run([str(exe)], check=True)

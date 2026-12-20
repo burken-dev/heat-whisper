@@ -11,6 +11,7 @@ jobs:
       - uses: actions/setup-python@v7
         with: { python-version: "3.12" }
       - run: pip install pytest -r requirements.txt
+      - run: python3 scripts/build_picker_ui.py --check
       - run: python3 scripts/validate_register_maps.py
       - run: python -m pytest tests/ -v
   compile:
@@ -23,6 +24,7 @@ jobs:
       # only so local `!secret` experiments don't fail on missing file.
       - run: cp secrets.yaml.example secrets.yaml || true
       - run: pip install -r requirements.txt
+      - run: python3 scripts/build_picker_ui.py --check
       - run: python3 scripts/validate_register_maps.py
       - run: |
           MANIFEST_URL=https://burken-dev.github.io/heat-whisper/manifest.json
@@ -96,6 +98,7 @@ jobs:
       - run: |
           mkdir -p "$DEST/pics"
           cp index.html "$DEST"/
+          cp -r web/esp-web-tools "$DEST/"
           cp docs/pics/wiring_esp32_s3_f750.png "$DEST/pics/"
           cp fw/firmware.factory.bin "$DEST"/heatwhisper_esp32.factory.bin
           cp fw/firmware.ota.bin "$DEST"/heatwhisper_esp32.ota.bin
@@ -122,6 +125,7 @@ jobs:
               cp /tmp/other/heatwhisper_* "$OTHER"/
               python3 scripts/stamp_manifest.py manifest.json "$OTHER/manifest.json" "${COUNTER#v}" "$OTHER_BASE" "$OTHER"
               cp index.html "$OTHER"/
+              cp -r web/esp-web-tools "$OTHER/"
               cp docs/pics/wiring_esp32_s3_f750.png "$OTHER/pics/"
             fi
           fi

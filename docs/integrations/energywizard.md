@@ -7,11 +7,10 @@ This guide pins the entity contract between HeatWhisper and [EnergyWizard](https
 ## Setup Order (Option A Universal Flow)
 
 1. Browser-flash the universal image → configure Wi-Fi via **Improv over USB**.
-2. Wire to the NIBE RS485 bus with **MODBUS 40 ON** in pump menu **5.2** (first known `0x6D` announcement auto-reboots once).
-3. Click **Add** in Home Assistant within 15 minutes of boot to provision Noise encryption (`CLAIMED` mode).
-4. Turn ON **Unlock Register Picker** in Home Assistant, open `http://<node>/heatwhisper/registers`, enable `CONTROL`, and press **Restart HeatWhisper**.
-5. Unlock the picker again, uncheck **Read-only (sensor)** on `47011` (and `47041` if hot-water comfort control is desired), click **Save**, and press **Restart HeatWhisper**.
-6. Configure EnergyWizard using the entities below.
+2. Isolate mains power, wire RS485 + 12V to the NIBE bus (wall-mount outside the metal chassis for strong Wi-Fi), enable **MODBUS 40 ON** in pump menu **5.2** (or **5.2.4** on `F1345`/`F1355`/`SMO 40`/`VVM`, controller firmware `> 3000`; unconnected RMU systems OFF), and power up (first known `0x6D` announcement auto-reboots once).
+3. Click **Add** in Home Assistant within 15 minutes of boot to provision Noise encryption (`CLAIMED` mode; hold `BOOT` on ESP32/ESP32-S3 for 10s to reset pairing if needed).
+4. Turn ON **Unlock Register Picker** in Home Assistant, open `http://<node>/heatwhisper/registers`, tick the confirmation box and click **Enable Control + Smart Optimizer Preset (1 restart)** (which atomically exposes `47011`, `47041`, `47370`, `47371`, `47387`, `48132` writable while keeping `43005` read-only in a single reboot — or enable `CONTROL` and save custom registers manually), and press **Restart HeatWhisper**.
+5. Configure EnergyWizard using the entities below.
 
 ## Pinned Entity Contract
 
@@ -31,7 +30,7 @@ Writable entities (`number.*`, `select.*`, `switch.heatwhisper_allow_*`, `switch
 
 - **NIBE Smart Control conflicts:** Disable NIBE built-in Smart Price Adaption if EnergyWizard controls `curve_offset` or `47041`.
 - **Stale `Unavailable` handling:** Sensors go `Unavailable` after 120s without fresh NIBE bus frames; monitor `HeatWhisper Bus Healthy` and `HeatWhisper Last Write Status`.
-- **EEPROM-friendly intervals:** Avoid rapid setpoint oscillation; keep schedule changes spaced by hours/price blocks. Identical repeats are deduplicated by firmware.
+- **EEPROM-friendly intervals:** Avoid rapid setpoint oscillation; keep schedule changes spaced by hours/price blocks. Identical repeats are deduplicated and per-register transmitted writes enforce a **60-second cooldown** in firmware.
 
 ## Manual Verification Log
 

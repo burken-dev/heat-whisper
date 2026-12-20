@@ -11,6 +11,9 @@ REPO = os.path.join(os.path.dirname(__file__), "..")
 COMP = os.path.join(REPO, "components", "heatwhisper")
 HDR = os.path.join(COMP, "heatwhisper.h")
 CPP = os.path.join(COMP, "heatwhisper.cpp")
+PICKER_CPP = os.path.join(COMP, "picker_handler.cpp")
+COMPONENT_CPPS = ("heatwhisper.cpp", "nibe_bus.cpp", "picker_handler.cpp", "ota_upload.cpp")
+COMPONENT_CPP_PATHS = [os.path.join(COMP, name) for name in COMPONENT_CPPS]
 
 # Minimal ESPHome stubs: just enough surface to compile heatwhisper.cpp on the
 # host. Preferences load nothing / save ok; App.register_* record titles;
@@ -93,6 +96,7 @@ class ESPPreferenceObject {
 class ESPPreferences {
  public:
   template <typename T> ESPPreferenceObject make_preference(uint32_t, bool) { return {}; }
+  bool sync() { return true; }
 };
 inline ESPPreferences stub_preferences;
 inline ESPPreferences *global_preferences = &stub_preferences;
@@ -171,6 +175,10 @@ class DeltaFilter : public Filter {
 class ThrottleFilter : public Filter {
  public:
   explicit ThrottleFilter(uint32_t) {}
+};
+class ThrottleWithPriorityNanFilter : public Filter {
+ public:
+  explicit ThrottleWithPriorityNanFilter(uint32_t) {}
 };
 class HeartbeatFilter : public Filter {
  public:
@@ -273,6 +281,7 @@ class Application {
   void register_select(select::Select *, const char *title, uint32_t, uint32_t) { selects.push_back(title); }
   void register_button(button::Button *button, const char *, uint32_t, uint32_t) { buttons.push_back(button); }
   void safe_reboot() { reboot_count++; }
+  void wake_loop_threadsafe() {}
 };
 inline Application App;
 }  // namespace esphome
@@ -410,8 +419,10 @@ class WebServerBase {
 }
 
 HARNESS = r"""
-// Single TU: include the real component so static catalog arrays are shared.
-#include "heatwhisper.cpp"
+// Multi-TU: inline constexpr catalog arrays share pointer identity across translation units.
+#include "heatwhisper.h"
+#include "picker.h"
+#include "picker_ui.h"
 #include <cassert>
 #include <cstdio>
 #include <cstring>
@@ -735,18 +746,14 @@ int main() {
     html_req.url_ = "/heatwhisper/registers";
     picker.handler.handleRequest(&html_req);
     assert(html_req.last_code_ == 200);
-    assert(html_req.last_content_type_ == "text/html");
+    assert(html_req.last_content_type_ == "text/html; charset=utf-8");
+    assert(html_req.last_headers_["Content-Encoding"] == "gzip");
     assert(html_req.last_headers_["Cache-Control"] == "no-store");
     assert(html_req.last_headers_["X-Content-Type-Options"] == "nosniff");
-    assert(html_req.last_body_.find("X-HeatWhisper-Request") != std::string::npos);
-    assert(html_req.last_body_.find("id=\"predef\"") != std::string::npos);
-    assert(html_req.last_body_.find("id=\"preopt\"") != std::string::npos);
-    assert(html_req.last_body_.find("id=\"refbtn\"") != std::string::npos);
-    assert(html_req.last_body_.find("id=\"savebar\"") != std::string::npos);
-    assert(html_req.last_body_.find("id=\"maint\"") != std::string::npos);
-    assert(html_req.last_body_.find("new Map") != std::string::npos);
-    assert(html_req.last_body_.find("NMM") != std::string::npos);
-    assert(html_req.last_body_.find("regs.find(") == std::string::npos);
+    assert(html_req.last_body_.size() == HW_PICKER_HTML_GZ_LEN);
+    assert(html_req.last_body_.size() >= 2 &&
+           (uint8_t) html_req.last_body_[0] == 0x1F &&
+           (uint8_t) html_req.last_body_[1] == 0x8B);
   }
   printf("runtime catalog harness ok\n");
   return 0;
@@ -771,8 +778,8 @@ def _compile_and_run():
         with open(src, "w") as fh:
             fh.write(HARNESS)
         p = subprocess.run(
-            ["g++", "-std=c++17", "-Wall", "-Werror", "-DUSE_NETWORK", src, "-o", exe,
-             f"-I{td}", f"-I{COMP}"],
+            ["g++", "-std=c++17", "-Wall", "-Werror", "-DUSE_NETWORK",
+             src, *COMPONENT_CPP_PATHS, "-o", exe, f"-I{td}", f"-I{COMP}"],
             capture_output=True, text=True)
         assert p.returncode == 0, f"compile failed:\n{p.stderr}"
         p = subprocess.run([exe], capture_output=True, text=True)
@@ -785,7 +792,7 @@ def test_runtime_catalog_harness():
 
 
 def test_no_global_metadata_tables():
-    blob = _read(HDR) + _read(CPP)
+    blob = _read(HDR) + "".join(_read(p) for p in COMPONENT_CPP_PATHS)
     for gone in ("HW_META[", "HW_META_N", "HW_TITLES", "HW_STRS", "HW_HINTS",
                  "HwTitle", "HwStr", "HwHint"):
         assert gone not in blob, f"removed global table still referenced: {gone}"
@@ -799,8 +806,8 @@ def test_create_entities_uses_member_meta_for():
 
 
 def test_list_json_uses_member_meta_for():
-    body = _read(CPP).split("HeatWhisperPickerHandler::list_json_")[1] \
-                     .split("HeatWhisperPickerHandler::handle_save_")[0]
+    body = _read(PICKER_CPP).split("HeatWhisperPickerHandler::list_json_")[1] \
+                            .split("HeatWhisperPickerHandler::handle_save_")[0]
     assert "parent_->meta_for" in body
     assert "active_model()" in body
 

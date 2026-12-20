@@ -11,12 +11,15 @@ def test_disabled_path_removed():
 def test_ensure_polled_present():
     assert "ensure_polled" in HDR
 REPO2 = os.path.join(os.path.dirname(__file__), "..")
-CPP = open(os.path.join(REPO2, "components", "heatwhisper", "heatwhisper.cpp")).read()
+COMP2 = os.path.join(REPO2, "components", "heatwhisper")
+CPP = open(os.path.join(COMP2, "heatwhisper.cpp")).read()
+ALL_CPPS = "".join(open(os.path.join(COMP2, f)).read()
+                   for f in ("heatwhisper.cpp", "nibe_bus.cpp", "picker_handler.cpp", "ota_upload.cpp"))
 
 def test_cpp_gates_present():
-    assert "is_enabled" not in CPP
-    assert "disabled_" not in CPP
-    assert "ensure_polled" in CPP
+    assert "is_enabled" not in ALL_CPPS
+    assert "disabled_" not in ALL_CPPS
+    assert "ensure_polled" in ALL_CPPS
 
 def test_number_control_still_queues_when_disabled():
     # spec §4: explicit user write is honored even if readbacks are suppressed;

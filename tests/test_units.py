@@ -50,8 +50,8 @@ def test_catalog_header_carries_string_indices():
     hdr = generate_catalog_header(models, {},
                                   str_idx={"uom": {"°C": 3}, "dc": {"temperature": 5}})
     # dc/uom/sc now live in each model's HwMeta rows: dc=temperature, uom=°C, sc=measurement
-    assert re.search(r"\{40004,10,3,0,-500,500,3,0,\d+,\d+,5,3,1,-1,\d+\}", hdr)
-    assert re.search(r"\{47041,1,0,1,0,4,3,0,\d+,\d+,0,0,0,-1,\d+\}", hdr)
+    assert re.search(r"\{40004,10,3,0,-500,500,\d+,\d+,5,3,1,-1,\d+\}", hdr)
+    assert re.search(r"\{47041,1,0,1,0,4,\d+,\d+,0,0,0,-1,\d+\}", hdr)
     assert '"BT1 Outdoor"' in hdr and '"°C"' in hdr and '"Comfort"' in hdr
 
 
@@ -60,4 +60,4 @@ def test_catalog_header_without_pool_stays_zero():
         {"register": "40004", "factor": 10, "size": "s16", "mode": "R",
          "titel": "BT1 Outdoor", "unit": "°C", "min": "-500", "max": "500"}]}
     hdr = generate_catalog_header(models, {})
-    assert re.search(r"\{40004,10,3,0,-500,500,3,0,\d+,\d+,0,0,0,-1,\d+\}", hdr)
+    assert re.search(r"\{40004,10,3,0,-500,500,\d+,\d+,0,0,0,-1,\d+\}", hdr)

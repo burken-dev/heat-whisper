@@ -23,7 +23,7 @@ The default firmware catalog compiles **NIBE F/VVM stable** only (the 15 models 
 | F exhaust-air | `F370`, `F470`, `F730`, `F750` |
 | Indoor modules | `VVM225`, `VVM310`, `VVM320`, `VVM325`, `VVM500` |
 
-Other brands/models (`SMO40`, `VVMS320`, `S1255`, `Thermia_Genesis`, `Lambda_EUL`, `Daikin_Altherma3`, `Mitsubishi_Ecodan`, `Dimplex_WPM`, etc.) and Modbus-RTU are experimental and require `experimental_models: true` (see [docs/advanced-hardware.md](docs/advanced-hardware.md)).
+The experimental `SMO40` controller map requires `experimental_models: true` (see [docs/advanced-hardware.md](docs/advanced-hardware.md)).
 
 ---
 
@@ -41,9 +41,9 @@ Other brands/models (`SMO40`, `VVMS320`, `S1255`, `Thermia_Genesis`, `Lambda_EUL
 
 ![Wiring Waveshare ESP32-S3-RS485-CAN to NIBE F750 (AA3-X4)](docs/pics/wiring_esp32_s3_f750.png)
 
-1. **Power off the heat pump**, remove the top cover (like cleaning the filter), undo the two bottom screws, and lift off the front cover.
+1. **Isolate mains power first:** Always switch off the 230/400 V circuit breaker / main isolator before removing the heat pump front cover. Remove the top panel (like cleaning the filter), undo the two bottom screws, and lift off the front cover.
 2. Unclip the Waveshare case, set the onboard **RS485 `120R` jumper to ON** for a single-drop bus, and **unplug USB-C**.
-3. Wire the 4 screw terminals to `AA3-X4` (leave CAN `H`/`L` unconnected):
+3. Route a 4-wire cable (e.g., LiYY/EKKX) out through the heat pump's cable grommet and mount the Waveshare enclosure **on the wall outside the heat pump's grounded sheet-metal chassis** (just like NIBE's own MODBUS 40 box) for strong 2.4 GHz Wi-Fi reception and tool-free `BOOT`-button / USB-C access. Wire the 4 screw terminals to `AA3-X4` (leave CAN `H`/`L` unconnected):
 
 | NIBE F750 (`AA3-X4`) | Signal | Waveshare ESP32-S3-RS485-CAN |
 |---|---|---|
@@ -56,30 +56,31 @@ Other brands/models (`SMO40`, `VVMS320`, `S1255`, `Thermia_Genesis`, `Lambda_EUL
 
 Using another NIBE model (`F1145`, `F1245`, `F1345`, `VVM`, etc.)? Check the MODBUS 40 [installation manual](https://assetstore.nibe.se/hcms/v2.4/entity/document/23567/storage/MDIzNTY3LzAvbWFzdGVy/download/Installat%C3%B6rshandbok_Tillbeh%C3%B6r_MODBUS%2040_031725-10.pdf) for your terminal block (`AA3-X4:9–12` on most F/VVM models; `X6` or `AA101-X10` on F1345/F1355).
 
-### 3. Enable MODBUS 40 on the heat pump (menu `5.2`)
+### 3. Enable MODBUS 40 on the heat pump (menu `5.2` / `5.2.4`)
 
-1. Hold the **Back** button for 7 seconds until the service menu appears.
-2. Navigate to **5.2** and turn **MODBUS 40 ON**.
-3. Leave all **RMU** systems **OFF** — HeatWhisper emulates MODBUS 40 (`0x20`).
+1. Hold the **Back** button for 7 seconds until the service menu appears. Check menu **3.1** and verify your NIBE controller firmware is **`> 3000`**.
+2. Navigate to menu **5.2** (or **5.2.4** on `F1345`, `F1355`, `SMO 40`, and `VVM 225/310/320/325/500`) and turn **MODBUS 40 ON**.
+3. Leave any *unconnected* **RMU** systems **OFF**. An installed physical **NIBE RMU 40** room display (`0x19`) can remain active alongside HeatWhisper (`0x20`; max 2 accessories on `AA3-X4`).
 
 ### 4. Add to Home Assistant within 15 minutes of boot
 
-1. In Home Assistant, open **Settings → Devices & Services → ESPHome** and click **Add** within 15 minutes of boot (power-cycle the board if the provisioning window expired).
+1. In Home Assistant, open **Settings → Devices & Services → ESPHome** and click **Add** within 15 minutes of boot (power-cycle the board—or hold `BOOT` on ESP32/ESP32-S3 for 10 seconds—if you need to reopen the pairing window).
 2. Home Assistant automatically generates and saves a unique 32-byte Noise encryption key (`CLAIMED` mode), locking the native API to your Home Assistant instance.
 3. Once the pump sends its `0x6D` announcement (`Heat Pump Model`), HeatWhisper saves the model and **reboots once automatically** to expose all up to **17 model-supported default sensors**.
 
-> **EEPROM protection:** HeatWhisper deduplicates identical writes and coalesces rapid pending updates in firmware, but still avoid changing setpoints every minute—think hours rather than minutes to preserve your NIBE pump's EEPROM.
+> **EEPROM protection:** HeatWhisper deduplicates identical writes, coalesces rapid pending updates in RAM, and enforces a **60-second per-register write cooldown** between transmitted writes, while still recommending hourly/block cadence rather than sub-minute loops to preserve your NIBE pump's EEPROM.
 
 ### 5. *(Optional)* Pick registers or enable pump control
 
 1. In Home Assistant, turn ON **Unlock Register Picker** on the HeatWhisper device (auto-locks after 15 minutes).
 2. Open `http://<node>/heatwhisper/registers`.
-3. To allow writes (`CONTROL` mode), tick the confirmation checkbox in **Heat Pump Control**, click **Enable Heat Pump Control**, and press **Restart HeatWhisper** in Home Assistant.
-4. Select up to **50 registers**, uncheck **Read-only (sensor)** on the specific controls you want writable, click **Save**, and press **Restart HeatWhisper** in Home Assistant.
+3. To allow writes (`CONTROL` mode):
+   - **Fast 1-restart path (recommended for optimizers):** tick the confirmation checkbox in **Heat Pump Control**, click **Enable Control + Smart Optimizer Preset (1 restart)**, and press **Restart HeatWhisper** in Home Assistant. HeatWhisper enables `CONTROL` and marks `{47011, 47041, 47370, 47371, 47387, 48132}` writable (while keeping `43005` Degree Minutes read-only) in a single restart.
+   - **Manual path:** click **Enable Heat Pump Control (keep all read-only)**, restart HeatWhisper, unlock the picker again, select up to **50 registers**, uncheck **Read-only (sensor)** on the controls you want writable, click **Save**, and press **Restart HeatWhisper**.
 
 - Default registers remain read-only sensors in `UNCLAIMED` and `CLAIMED` modes, and stay sensors in `CONTROL` mode unless explicitly saved as writable. Register `43005` (degree minutes) requires an explicit v2 opt-in (legacy v1 selections keep it read-only).
 - Registers are grouped into four safety tiers (`Read-only`, `Control`, `Installer`, `High Risk`), with `Installer` and `High Risk` hidden by default unless enabled or searched by exact 4–5 digit address. Any `R/W` register can be kept as **Read-only (sensor)**, and registers without catalog `min`/`max` bounds default to read-only.
-- The picker also exposes NIBE model pin / autodetect, Modbus-RTU setup (when enabled), **Disable Pump Control**, **Reset pump alarm** (explicit write `1` to `45171` in `CONTROL` + native NIBE with healthy bus), and HA-gated custom `.ota.bin` upload.
+- The picker also exposes NIBE model pin / autodetect, **Disable Pump Control**, **Reset pump alarm** (explicit write `1` to `45171` in `CONTROL` with healthy bus), and HA-gated custom `.ota.bin` upload.
 
 ---
 
@@ -144,7 +145,7 @@ Created automatically once the pump model is detected (**up to 17 registers** su
 
 ### Bus health and write status
 
-`HeatWhisper Bus Healthy`, `HeatWhisper Bus Age Seconds`, `HeatWhisper Last Write Register`, and `HeatWhisper Last Write Status` are diagnostic entities. Freshness advances only after a decoded NIBE data frame, a successfully decoded Modbus read, or a validated Modbus write ACK; MODBUS40 poll slots and model announcements do not count. After 120 seconds without fresh NIBE data (30 seconds for Modbus-RTU), telemetry becomes unavailable and writes are blocked until fresh data returns. Controls never publish optimistic state before readback.
+`HeatWhisper Bus Healthy`, `HeatWhisper Bus Age Seconds`, `HeatWhisper Last Write Register`, and `HeatWhisper Last Write Status` are diagnostic entities. Freshness advances only after a decoded NIBE data frame; MODBUS40 poll slots and `0x6D` model announcements do not count. After 120 seconds without fresh NIBE data, telemetry becomes unavailable and writes are blocked until fresh data returns. Controls never publish optimistic state before readback.
 
 Write status progresses through `pending`, `sent`, `accepted`, `confirmed`, or `failed` (`confirmed` means a later readback arrived from the same register—the pump may still clamp or revert values).
 
@@ -157,22 +158,21 @@ Write status progresses through `pending`, `sent`, `accepted`, `confirmed`, or `
   - `UNCLAIMED`: initial boot before Home Assistant provisions an API Noise key (15-min `provisioning:` window). All registers remain read-only sensors; port-80 picker edits and firmware upload return `403`.
   - `CLAIMED`: Home Assistant has provisioned a unique 32-byte Noise API key. Unauthenticated API clients are blocked; port-80 picker edits stay locked until **Unlock Register Picker** is turned ON in Home Assistant (15-min timeout), and custom `.ota.bin` upload on universal ESP32/S3 images is gated separately by **Unlock Firmware Upload** (5-min one-shot window).
   - `CONTROL`: explicitly confirmed in the unlocked picker (followed by reboot); even then, default registers stay sensors unless explicitly saved as writable.
-- **USB-only recovery & update trust boundary:** There is no fallback AP, captive portal, generic `web_server:`, or always-on web OTA. Universal ESP32/S3 builds pull HTTPS releases via **Update Channel** (`Stable` / `Beta`, `MD5` check); local static-key builds can use `packages/security_hardened.yaml`.
-- **Modbus-RTU bootstrap rule:** Picker-based mode changes require a known active model. For a fresh or unknown MODBUS40 install, set `protocol` and `model` in YAML and flash (with `experimental_models: true`).
+- **Physical `BOOT` button & USB recovery:** On ESP32 / ESP32-S3, holding the physical `BOOT` button (`GPIO0`) for **10 seconds** revokes `ControlGrant`, clears the dynamic Noise PSK (`universal`), and reboots into a fresh 15-minute Home Assistant pairing window. There is no fallback AP, captive portal, generic `web_server:`, or always-on web OTA. Universal ESP32/S3 builds pull HTTPS releases via **Update Channel** (`Stable` / `Beta`, `MD5` check); local static-key builds can use `packages/security_hardened.yaml`.
 
-**Docs:** [Advanced hardware & Modbus-RTU](docs/advanced-hardware.md) · [Security & migration](docs/nibe-security-migration.md) · [Compatibility matrix](docs/nibe-compatibility.md) · [Hardware-in-loop checklist](docs/testing/hardware-in-loop.md) · [Contributing](CONTRIBUTING.md) · [Changelog](CHANGELOG.md) · [Security policy](SECURITY.md).
+**Docs:** [Advanced hardware](docs/advanced-hardware.md) · [Protocol references](docs/protocol-references.md) · [Security & migration](docs/nibe-security-migration.md) · [Compatibility matrix](docs/nibe-compatibility.md) · [Hardware-in-loop checklist](docs/testing/hardware-in-loop.md) · [Contributing](CONTRIBUTING.md) · [Changelog](CHANGELOG.md) · [Security policy](SECURITY.md).
 
 ---
 
 ## Troubleshooting
 
-- **No values?** Check RS485 `A+`/`B-` wiring (try swapping `A`/`B`), verify menu `5.2` MODBUS 40 is ON (and RMU systems OFF), and inspect Home Assistant logs (switch `Log Level` to `DEBUG`).
+- **No values?** Check RS485 `A+`/`B-` wiring (try swapping `A`/`B`), verify menu `5.2` (or `5.2.4`) MODBUS 40 is ON (controller firmware `> 3000`; unconnected RMU systems OFF), and inspect Home Assistant logs (switch `Log Level` to `DEBUG`).
 - **Writes ignored for `addr < 20000`:** Dropped by design (`1xxxx` range is never sent).
 - **`Heat Pump Model` empty:** No known `0x6D` pump announcement has arrived yet. The 10 read-only fallback sensors remain active; unknown models stay read-only.
 - **Picker says reboot required:** A different model was announced after entity creation; reboot to rebuild for the new model. (On first detection from fallback-only mode, a known model triggers a one-time automatic reboot.)
-- **Write rejected:** Confirm `CONTROL` is enabled after reboot, the row was explicitly saved as writable, the active model permits it, and `HeatWhisper Bus Healthy` is true.
+- **Write rejected:** Confirm `CONTROL` is enabled after reboot, the row was explicitly saved as writable, the active model permits it, and `HeatWhisper Bus Healthy` is true. Note also the 60-second per-register cooldown between transmitted writes.
 - **Picker buttons disabled / `403 picker locked`:** Turn ON **Unlock Register Picker** in Home Assistant (auto-locks after 15 minutes).
-- **Wrong Wi-Fi or lost HA encryption key:** Re-run **Improv over USB** or erase/reflash over USB. There is no fallback AP or captive portal.
+- **Wrong Wi-Fi or lost HA encryption key:** Re-run **Improv over USB**, hold physical `BOOT` (`GPIO0`) for 10 seconds (ESP32/ESP32-S3) to clear pairing and reopen the 15-minute window, or erase/reflash over USB. There is no fallback AP or captive portal.
 
 ---
 

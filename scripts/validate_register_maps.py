@@ -9,8 +9,6 @@ sys.path.insert(0, os.path.join(REPO, "components", "heatwhisper"))
 from registers import (  # noqa: E402
     DEVICE_CLASS_FOR_UNIT,
     SIZE_CODES,
-    _FC_ALLOWED,
-    _WO_CODES,
     _meta_fields,
 )
 
@@ -87,15 +85,6 @@ def validate_map_file(path, hints):
         if mode not in ("R", "R/W"):
             errors.append(f"{name}: register {addr_label}: invalid mode {mode!r}")
 
-        fc_raw = row.get("mb_fc", 3)
-        fc, fc_err = _strict_int(fc_raw, "mb_fc", required=True)
-        if fc_err or fc not in _FC_ALLOWED:
-            errors.append(f"{name}: register {addr_label}: invalid mb_fc {fc_raw!r}")
-
-        wo_raw = row.get("word_order", "ABCD")
-        if not isinstance(wo_raw, str) or wo_raw.upper() not in _WO_CODES:
-            errors.append(f"{name}: register {addr_label}: invalid word_order {wo_raw!r}")
-
         _, factor_err = _strict_int(row.get("factor"), "factor", required=True, non_zero=True)
         if factor_err:
             errors.append(f"{name}: register {addr_label}: {factor_err}")
@@ -138,8 +127,6 @@ def validate_map_file(path, hints):
                 mode,
                 row.get("min", ""),
                 row.get("max", ""),
-                fc,
-                str(wo_raw).upper(),
                 row.get("unit", ""),
                 row.get("titel", ""),
             )

@@ -60,15 +60,21 @@ int main() {
     assert(q.empty());
   }
 
-  // 6. Post-TX pre-readback duplicate skipped; contradictory readback re-enables write
+  // 6. pop_sent() does NOT mark value known until pump readback arrives;
+  //    retry before readback re-enqueues, and matching readback triggers SKIPPED_NOOP.
   {
     WriteQueue q;
     q.record_known(47011, 0);
     assert(q.enqueue(47011, 2) == QueueResult::ENQUEUED);
     q.pop_sent();
     assert(q.empty());
+    // Before readback: pump may have dropped/rejected 0x6B, so same target can retry
+    assert(q.enqueue(47011, 2) == QueueResult::ENQUEUED);
+    q.pop_sent();
+    // Once readback confirms 2, repeating 2 is SKIPPED_NOOP
+    q.record_known(47011, 2);
     assert(q.enqueue(47011, 2) == QueueResult::SKIPPED_NOOP);
-    // Pump readback reveals pump stayed at 0
+    // Pump readback reveals pump stayed at 0 -> retry 2 enqueues
     q.record_known(47011, 0);
     assert(q.enqueue(47011, 2) == QueueResult::ENQUEUED);
     assert(q.size() == 1);
@@ -139,6 +145,55 @@ int main() {
     assert(q.front().addr == 47371);
   }
 
+  // 11. Per-register 60s EEPROM write cooldown & independent register scheduling
+  {
+    WriteQueue q;
+    static_assert(WriteQueue::kMinWriteIntervalMs == 60000, "cooldown must be 60s");
+    q.record_known(47011, 1);
+    assert(q.enqueue(47011, 2) == QueueResult::ENQUEUED);
+    WriteRequest w{};
+    assert(q.pop_ready(10000, &w) && w.addr == 47011 && w.raw == 2);
+    assert(q.empty());
+    assert(q.is_cooling_down(47011, 69999));
+    assert(!q.is_cooling_down(47011, 70000));
+
+    // Rapid oscillation within 60s cools down and coalesces in RAM without hitting EEPROM.
+    assert(q.enqueue(47011, 0) == QueueResult::ENQUEUED);
+    assert(q.enqueue(47011, 3) == QueueResult::COALESCED);
+    assert(!q.pop_ready(25000, &w));
+    assert(!q.pop_ready(69999, &w));
+    assert(q.size() == 1 && q.front().raw == 3);
+
+    // Independent register 48132 is NOT blocked by 47011 cooldown.
+    assert(q.enqueue(48132, 2) == QueueResult::ENQUEUED);
+    assert(q.pop_ready(25000, &w) && w.addr == 48132 && w.raw == 2);
+    assert(q.size() == 1 && q.front().addr == 47011);
+
+    // Non-deduped 45171 alarm reset bypasses cooldown immediately.
+    assert(q.enqueue(45171, 1, false) == QueueResult::ENQUEUED);
+    assert(q.pop_ready(25000, &w) && w.addr == 45171 && !w.dedupe);
+
+    // Once 60s elapses, settled 47011 value pops ready.
+    assert(q.pop_ready(70000, &w) && w.addr == 47011 && w.raw == 3);
+    assert(q.empty());
+
+    // Reverting to known state during cooldown cancels cleanly.
+    q.record_known(47011, 3);
+    assert(q.enqueue(47011, 5) == QueueResult::ENQUEUED);
+    assert(!q.pop_ready(75000, &w));
+    assert(q.enqueue(47011, 3) == QueueResult::CANCELLED);
+    assert(q.empty());
+
+    // Explicit clear_cooldown (used on 0x6C reject) unblocks immediate retry,
+    // and uint32_t rollover preserves exact 60s interval.
+    q.clear_cooldown(47011);
+    assert(!q.is_cooling_down(47011, 75000));
+    assert(q.enqueue(47011, 4) == QueueResult::ENQUEUED);
+    assert(q.pop_ready(0xFFFFFF00u, &w) && w.addr == 47011);
+    assert(q.is_cooling_down(47011, 0xFFFFFF00u + 59999u));
+    assert(!q.is_cooling_down(47011, 0xFFFFFF00u + 60000u));
+  }
+
   printf("write_queue harness ok\n");
   return 0;
 }
@@ -175,30 +230,24 @@ def test_write_queue_header_has_no_esphome_deps():
 def test_heatwhisper_wires_write_queue():
     h = open(os.path.join(REPO, "components", "heatwhisper", "heatwhisper.h")).read()
     cpp = open(os.path.join(REPO, "components", "heatwhisper", "heatwhisper.cpp")).read()
+    nibe_cpp = open(os.path.join(REPO, "components", "heatwhisper", "nibe_bus.cpp")).read()
+    all_cpp = cpp + nibe_cpp
     assert '#include "write_queue.h"' in h
     assert "WriteQueue writes_;" in h
     assert "bool dedupe = true" in h
     assert "writes_.enqueue(" in h
     # on_value records pump readbacks for no-op dedupe
-    on_val = cpp.split("void HeatWhisperComponent::on_value")[1].split("void HeatWhisperSelect::set_labels")[0]
+    on_val = nibe_cpp.split("void HeatWhisperComponent::on_value")[1] \
+                     .split("void HeatWhisperComponent::record_bus_success_")[0]
     assert "writes_.record_known(" in on_val
     # TX paths use pop_sent on success and pop_failed on retry exhaustion
-    assert "writes_.pop_sent()" in cpp
-    assert "writes_.pop_failed()" in cpp
-    assert "writes_.pop()" not in cpp
+    # TX paths use pop_ready on normal TX and pop_failed on retry/revoke drain
+    assert "writes_.pop_ready(" in all_cpp
+    assert "writes_.pop_failed()" in all_cpp
+    assert "writes_.pop()" not in all_cpp
     # The web reset path bypasses dedupe; static factory/adopted YAML has no reset button.
     assert "queue_write(45171, 1, false)" in cpp
-    assert "queue_write(45171, 1)" not in cpp
+    assert "queue_write(45171, 1)" not in all_cpp
     for name in ("base.yaml", "security_universal.yaml", "security_hardened.yaml"):
         profile = open(os.path.join(REPO, "packages", name)).read()
         assert "queue_write(45171, 1, false)" not in profile
-
-
-def test_poll_one_guards_pop_failed_by_write_fc():
-    cpp = open(os.path.join(REPO, "components", "heatwhisper", "heatwhisper.cpp")).read()
-    poll = cpp.split("void HeatWhisperComponent::poll_one_()")[1].split("void HeatWhisperComponent::on_modbus_frame_")[0]
-    timeout_block = poll.split("if (!writes_.empty()) {")[0]
-    assert "pending_fc_ == 6 || pending_fc_ == 16" in timeout_block
-    assert "writes_.pop_failed()" in timeout_block
-    assert timeout_block.index("pending_fc_ == 6 || pending_fc_ == 16") < timeout_block.index("writes_.pop_failed()")
-    assert "pending_fc_ != 6 && pending_fc_ != 16" in poll
