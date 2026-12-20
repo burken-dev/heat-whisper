@@ -309,21 +309,21 @@ def test_hardened_pico_rejects_native_ota(tmp_path, component_source):
     assert "Pico W" in out
 
 
-def test_modbus_rtu_requires_experimental_models(tmp_path, component_source):
+def test_experimental_smo40_and_removed_modbus_protocol(tmp_path, component_source):
     out_denied = _resolve(_write_fixture(
-        tmp_path / "modbus-denied", "heatwhisper_esp32.yaml", "universal", component_source,
+        tmp_path / "modbus-removed", "heatwhisper_esp32.yaml", "universal", component_source,
         include_ota_update=True,
         extra="heatwhisper:\n  protocol: modbus_rtu\n  model: F750\n",
     ), valid=False)
-    assert "experimental_models" in out_denied
+    assert "protocol" in out_denied
 
     cfg_ok = _resolve(_write_fixture(
-        tmp_path / "modbus-allowed", "heatwhisper_esp32.yaml", "universal", component_source,
+        tmp_path / "smo40-allowed", "heatwhisper_esp32.yaml", "universal", component_source,
         include_ota_update=True,
-        extra="heatwhisper:\n  protocol: modbus_rtu\n  model: F750\n  experimental_models: true\n",
+        extra="heatwhisper:\n  experimental_models: true\n  model: SMO40\n",
     ), valid=True)
-    assert cfg_ok["heatwhisper"]["protocol"] == "modbus_rtu"
     assert cfg_ok["heatwhisper"]["experimental_models"] is True
+    assert cfg_ok["heatwhisper"]["model"] == "SMO40"
 
 
 def test_schema_reserves_picker_httpd_clients(monkeypatch):

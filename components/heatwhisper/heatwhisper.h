@@ -123,21 +123,37 @@ struct HeatWhisperMode {
 static_assert(sizeof(HeatWhisperMode{}) == 32, "HeatWhisperMode layout");
 
 // NIBE-bus slave address: we emulate a MODBUS40 accessory (fixed 0x20).
-static constexpr uint8_t kModbus40Addr = 0x20;
-static constexpr uint32_t kNibeStaleMs = 120000;
-static constexpr uint32_t kModbusStaleMs = 30000;
-static constexpr uint32_t kWriteConfirmTimeoutMs = 60000;
-static constexpr uint32_t kPickerUnlockTimeoutMs = 900000;
-static constexpr uint32_t kOtaUploadUnlockTimeoutMs = 300000;
-static constexpr uint32_t kOtaUploadStallTimeoutMs = 15000;
-static constexpr uint32_t kOtaRebootDelayMs = 500;
-static constexpr uint32_t kModelDetectRebootDelayMs = 2000;
+inline constexpr uint8_t kModbus40Addr = 0x20;
+inline constexpr uint32_t kNibeStaleMs = 120000;
+inline constexpr uint32_t kWriteConfirmTimeoutMs = 60000;
+inline constexpr uint32_t kPickerUnlockTimeoutMs = 900000;
+inline constexpr uint32_t kOtaUploadUnlockTimeoutMs = 300000;
+inline constexpr uint32_t kOtaUploadStallTimeoutMs = 15000;
+inline constexpr uint32_t kOtaRebootDelayMs = 500;
+inline constexpr uint32_t kModelDetectRebootDelayMs = 2000;
+inline constexpr uint32_t HW_SEL_TYPE = 0x6E696273UL;       // v1 legacy (108B): read fallback for OTA migration
+inline constexpr uint32_t HW_SEL_V2_TYPE = 0x6E696274UL;    // v2 (116B): includes per-slot ro_mask
+inline constexpr uint32_t HW_GRANT_TYPE = 0x68776367UL;     // "hwcg": control grant only, never mode
+inline constexpr uint32_t HW_MODE_TYPE = 0x68776D6FUL;      // keep: runtime mode survives OTA
+inline constexpr uint32_t HW_OTA_ALARM_TYPE = 0x68776F41UL; // "hwoA": OTA-caused alarm-251 reset, one-shot
+inline constexpr int32_t kModbusCommAlarm = 251;            // 45001 raw: MODBUS40 comm loss
+struct HeatWhisperOtaAlarm {
+  uint32_t version{1};
+  uint8_t pending{0};
+  uint8_t reserved[3]{};
+};
+static_assert(sizeof(HeatWhisperOtaAlarm{}) == 8, "OTA alarm flag layout");
+#ifdef HW_USE_THREAD_DISPATCH
+#define HW_STATE_LOCK() std::lock_guard<std::mutex> hw_state_lock_(this->state_mu_)
+#else
+#define HW_STATE_LOCK() ((void) 0)
+#endif
+const char *base_name_for(uint16_t addr);
 static_assert(kMaxSelectionSlots == HW_MAX_SELECTION, "selection slots match catalog cap");
 struct PickerSnapshot {
   const HwModel *active_model{nullptr};
   bool model_known{false};
   bool model_reboot_required{false};
-  bool modbus{false};
   bool modbus40_seen{false};
   bool experimental_models{false};
   bool model_empty{true};
@@ -180,13 +196,6 @@ class HeatWhisperComponent : public esphome::Component,
 #endif
   // Run after APIServer::setup() (AFTER_WIFI) so runtime Noise PSK is loaded first.
   float get_setup_priority() const override { return esphome::setup_priority::AFTER_WIFI - 10.0f; }
-  void set_protocol_is_modbus(bool m) {
-#ifdef HW_USE_THREAD_DISPATCH
-    std::lock_guard<std::mutex> lk(state_mu_);
-#endif
-    modbus_ = m;
-  }
-  void set_modbus_address(uint8_t a) { modbus_addr_ = a; }
   void set_model(const std::string &m) {
 #ifdef HW_USE_THREAD_DISPATCH
     std::lock_guard<std::mutex> lk(state_mu_);
@@ -231,7 +240,7 @@ class HeatWhisperComponent : public esphome::Component,
       ESP_LOGW("heatwhisper", "Dropping write addr %u: control/model/bus policy rejected it", addr);
       return;
     }
-    auto res = writes_.enqueue(addr, raw, dedupe, is_modbus_write_in_flight_());
+    auto res = writes_.enqueue(addr, raw, dedupe);
     if (res == QueueResult::ENQUEUED || res == QueueResult::COALESCED || res == QueueResult::EVICTED_OLDEST) {
 #ifdef HW_USE_THREAD_DISPATCH
       std::lock_guard<std::mutex> lk(state_mu_);
@@ -364,23 +373,19 @@ class HeatWhisperComponent : public esphome::Component,
   }
   uint32_t bus_age_ms() const;
   const char *write_status_text() const;
+  static const char *security_mode_to_text_(SecurityMode m);
   static const char *write_status_to_text_(WriteStatus st);
   uint16_t last_write_addr() const;
   virtual void on_value(uint16_t addr, float v);  // fans out to entities (Task 5)
   const std::string &get_model() const { return model_; }
-  bool is_modbus() const {
-#ifdef HW_USE_THREAD_DISPATCH
-    std::lock_guard<std::mutex> lk(state_mu_);
-#endif
-    return modbus_;
-  }
   void snapshot_for_picker(PickerSnapshot *out) const;
   bool dispatch_picker_command(std::shared_ptr<PickerCommand> cmd);
   void loop() override;
-  static uint16_t crc16_modbus(const uint8_t *d, size_t n);
  protected:
   static const HwMeta *meta_for_model_(const HwModel *am, uint16_t addr);
   void sync_preferences_() const;
+  void drain_writes_failed_locked_();
+  bool tick_ota_upload_(uint32_t now_ms);
   void refresh_saved_selection_();
   void capture_loop_thread_();
   bool is_loop_thread_() const;
@@ -390,30 +395,16 @@ class HeatWhisperComponent : public esphome::Component,
   bool activate_model_(const std::string &model);
   void load_grant_();
   void apply_runtime_mode_();
+  void process_nibe_rx_();
   void on_frame_(const uint8_t *f, uint8_t n);
   void record_bus_success_();
-  void poll_one_();
-  void on_modbus_frame_(const uint8_t *f, size_t n);
-  uint8_t write_fc_for_model_() const;
-  bool decode_modbus_(uint16_t addr, const uint16_t *words, uint8_t nwords, float *out) const;
   void tx_(const uint8_t *d, size_t len);
   void send_ack_() { uint8_t b = 0x06; tx_(&b, 1); }
-  bool is_modbus_write_in_flight_() const {
-    return modbus_ && pending_ && (pending_fc_ == 6 || pending_fc_ == 16);
-  }
-  uint8_t modbus_addr_{1};  // Modbus-RTU slave address (transports/YAML); NIBE mode always uses kModbus40Addr
   bool modbus40_seen_{false};  // set on first 0x69/0x6B poll to 0x20
-  bool modbus_{false};
-  uint32_t last_poll_{0};
-  uint8_t retry_{0};
   void push_priority_poll_(uint16_t addr);
   std::vector<uint16_t> polled_;
   size_t poll_idx_{0};
   std::deque<uint16_t> priority_polls_;
-  uint16_t pending_addr_{0};
-  uint8_t pending_fc_{0};
-  uint8_t pending_cnt_{0};
-  bool pending_{false};
   esphome::GPIOPin *flow_pin_{nullptr};
   std::string model_;
   const HwModel *active_model_{nullptr};  // null -> meta_for uses HW_FALLBACK_META
@@ -446,7 +437,6 @@ class HeatWhisperComponent : public esphome::Component,
   mutable bool grant_present_{false};  // const security_mode() clears invalid grants lazily
   bool fallback_entities_{false};  // announcements update metadata until the model-specific reboot
   std::deque<uint8_t> rx_;
-  std::deque<uint8_t> mrx_;
   WriteQueue writes_;
   WriteStatusTracker write_status_;
   esphome::sensor::Sensor *last_write_register_sensor_{nullptr};

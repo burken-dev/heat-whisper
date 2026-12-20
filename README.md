@@ -23,7 +23,7 @@ The default firmware catalog compiles **NIBE F/VVM stable** only (the 15 models 
 | F exhaust-air | `F370`, `F470`, `F730`, `F750` |
 | Indoor modules | `VVM225`, `VVM310`, `VVM320`, `VVM325`, `VVM500` |
 
-Other brands/models (`SMO40`, `VVMS320`, `S1255`, `Thermia_Genesis`, `Lambda_EUL`, `Daikin_Altherma3`, `Mitsubishi_Ecodan`, `Dimplex_WPM`, etc.) and Modbus-RTU are experimental and require `experimental_models: true` (see [docs/advanced-hardware.md](docs/advanced-hardware.md)).
+The experimental `SMO40` controller map requires `experimental_models: true` (see [docs/advanced-hardware.md](docs/advanced-hardware.md)).
 
 ---
 

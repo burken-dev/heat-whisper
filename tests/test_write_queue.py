@@ -181,30 +181,23 @@ def test_write_queue_header_has_no_esphome_deps():
 def test_heatwhisper_wires_write_queue():
     h = open(os.path.join(REPO, "components", "heatwhisper", "heatwhisper.h")).read()
     cpp = open(os.path.join(REPO, "components", "heatwhisper", "heatwhisper.cpp")).read()
+    nibe_cpp = open(os.path.join(REPO, "components", "heatwhisper", "nibe_bus.cpp")).read()
+    all_cpp = cpp + nibe_cpp
     assert '#include "write_queue.h"' in h
     assert "WriteQueue writes_;" in h
     assert "bool dedupe = true" in h
     assert "writes_.enqueue(" in h
     # on_value records pump readbacks for no-op dedupe
-    on_val = cpp.split("void HeatWhisperComponent::on_value")[1].split("void HeatWhisperSelect::set_labels")[0]
+    on_val = nibe_cpp.split("void HeatWhisperComponent::on_value")[1] \
+                     .split("void HeatWhisperComponent::record_bus_success_")[0]
     assert "writes_.record_known(" in on_val
     # TX paths use pop_sent on success and pop_failed on retry exhaustion
-    assert "writes_.pop_sent()" in cpp
-    assert "writes_.pop_failed()" in cpp
-    assert "writes_.pop()" not in cpp
+    assert "writes_.pop_sent()" in all_cpp
+    assert "writes_.pop_failed()" in all_cpp
+    assert "writes_.pop()" not in all_cpp
     # The web reset path bypasses dedupe; static factory/adopted YAML has no reset button.
     assert "queue_write(45171, 1, false)" in cpp
-    assert "queue_write(45171, 1)" not in cpp
+    assert "queue_write(45171, 1)" not in all_cpp
     for name in ("base.yaml", "security_universal.yaml", "security_hardened.yaml"):
         profile = open(os.path.join(REPO, "packages", name)).read()
         assert "queue_write(45171, 1, false)" not in profile
-
-
-def test_poll_one_guards_pop_failed_by_write_fc():
-    cpp = open(os.path.join(REPO, "components", "heatwhisper", "heatwhisper.cpp")).read()
-    poll = cpp.split("void HeatWhisperComponent::poll_one_()")[1].split("void HeatWhisperComponent::on_modbus_frame_")[0]
-    timeout_block = poll.split("if (!writes_.empty()) {")[0]
-    assert "pending_fc_ == 6 || pending_fc_ == 16" in timeout_block
-    assert "writes_.pop_failed()" in timeout_block
-    assert timeout_block.index("pending_fc_ == 6 || pending_fc_ == 16") < timeout_block.index("writes_.pop_failed()")
-    assert "pending_fc_ != 6 && pending_fc_ != 16" in poll

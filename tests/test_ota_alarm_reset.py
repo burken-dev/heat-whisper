@@ -6,7 +6,7 @@ import os
 import subprocess
 import tempfile
 
-from tests.test_runtime_catalog import STUBS as BASE_STUBS
+from tests.test_runtime_catalog import COMPONENT_CPP_PATHS, STUBS as BASE_STUBS
 
 REPO = os.path.join(os.path.dirname(__file__), "..")
 COMP = os.path.join(REPO, "components", "heatwhisper")
@@ -89,7 +89,8 @@ STUBS["esphome/core/preferences.h"] = PREFS_STUB
 STUBS["esphome/components/ota/ota_backend.h"] = OTA_BACKEND_STUB
 
 HARNESS = r"""
-#include "heatwhisper.cpp"
+#include "heatwhisper.h"
+#include "picker.h"
 #include <algorithm>
 #include <cassert>
 #include <cstdio>
@@ -278,7 +279,8 @@ def _compile_and_run():
             fh.write(HARNESS)
         proc = subprocess.run(
             ["g++", "-std=c++17", "-Wall", "-Werror", "-DUSE_NETWORK", "-DUSE_OTA_STATE_LISTENER",
-             src, "-o", exe, f"-I{td}", f"-I{COMP}"], capture_output=True, text=True)
+             src, *COMPONENT_CPP_PATHS, "-o", exe, f"-I{td}", f"-I{COMP}"],
+            capture_output=True, text=True)
         assert proc.returncode == 0, f"compile failed:\n{proc.stderr}"
         proc = subprocess.run([exe], capture_output=True, text=True)
         assert proc.returncode == 0, f"harness failed:\n{proc.stdout}\n{proc.stderr}"

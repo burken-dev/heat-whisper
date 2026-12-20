@@ -4,6 +4,8 @@ from collections import deque
 
 REPO = os.path.join(os.path.dirname(__file__), "..")
 CPP = open(os.path.join(REPO, "components", "heatwhisper", "heatwhisper.cpp")).read()
+NIBE_CPP = open(os.path.join(REPO, "components", "heatwhisper", "nibe_bus.cpp")).read()
+PICKER_CPP = open(os.path.join(REPO, "components", "heatwhisper", "picker_handler.cpp")).read()
 HDR = open(os.path.join(REPO, "components", "heatwhisper", "heatwhisper.h")).read()
 NIBE_H = open(os.path.join(REPO, "components", "heatwhisper", "nibe.h")).read()
 
@@ -17,14 +19,14 @@ def calc_crc(data: bytes) -> int:
 
 # C1: round-robin — zero-alloc index over polled_ + nibe::encode_poll + priority readback + guarded wire debug
 def test_poll_round_robin_cycles():
-    assert "reads_" not in HDR and "reads_" not in CPP
-    assert "priority_polls_" in HDR and "priority_polls_" in CPP
-    on_frame = CPP.split("void HeatWhisperComponent::on_frame_(", 1)[1].split("void HeatWhisperComponent::set_poll_registers(", 1)[0]
+    assert "reads_" not in HDR and "reads_" not in CPP and "reads_" not in NIBE_CPP
+    assert "priority_polls_" in HDR and "priority_polls_" in NIBE_CPP
+    on_frame = NIBE_CPP.split("void HeatWhisperComponent::on_frame_(", 1)[1].split("void HeatWhisperComponent::set_poll_registers(", 1)[0]
     assert "nibe::encode_poll(" in on_frame
     assert "polled_[poll_idx_" in on_frame
-    assert "wire_debug_enabled_()" in CPP
-    assert 'if (wire_debug_enabled_()) {\n    ESP_LOGD("wire", "TX:' in CPP
-    assert 'if (wire_debug_enabled_()) {\n      ESP_LOGD("wire", "RX:' in CPP
+    assert "wire_debug_enabled_()" in NIBE_CPP
+    assert 'if (wire_debug_enabled_()) {\n    ESP_LOGD("wire", "TX:' in NIBE_CPP
+    assert 'if (wire_debug_enabled_()) {\n      ESP_LOGD("wire", "RX:' in NIBE_CPP
     q = deque([b"\x01", b"\x02"])
     out = []
     for _ in range(3):
@@ -79,7 +81,7 @@ def test_5c_escape_squeeze():
 
 # I1: 0x62 routed through same decoder as 0x68/0x6A
 def test_0x62_decoded():
-    line = next(l for l in CPP.splitlines() if "0x68" in l and "0x6A" in l)
+    line = next(l for l in NIBE_CPP.splitlines() if "0x68" in l and "0x6A" in l)
     assert "0x62" in line
 
 
@@ -96,7 +98,7 @@ def test_write_queue_capped():
 
 
 def test_rx_resync():
-    assert "len > 128" in NIBE_H and "512" in CPP  # I6: allows Modbus 40 frames (len=80) while rejecting noise
+    assert "len > 128" in NIBE_H and "512" in NIBE_CPP  # I6: allows Modbus 40 frames (len=80) while rejecting noise
 
 
 def test_ci_artifacts_explicit():
@@ -114,16 +116,19 @@ def test_manifest_esp_only():
 
 
 def test_alarm_reset_endpoint_delegates_to_policy():
-    endpoint = CPP.split('if (url == ESPHOME_F("/heatwhisper/reset_alarm"))')[1] \
-                   .split('if (url == ESPHOME_F("/heatwhisper/control/enable"))', 1)[0]
-    assert "request_alarm_reset()" in endpoint
-    assert "queue_write(45171" not in endpoint
-    assert "403" in endpoint
+    endpoint = PICKER_CPP.split('if (url == "/heatwhisper/reset_alarm")')[1] \
+                         .split('if (url == "/heatwhisper/registers/mode")', 1)[0]
+    assert "require_post_access_(request, false)" in endpoint
+    assert "PickerCommand::RESET_ALARM" in endpoint
+    cmd_exec = PICKER_CPP.split("if (cmd->type == PickerCommand::RESET_ALARM)")[1]
+    assert "request_alarm_reset()" in cmd_exec
+    assert "queue_write(45171" not in PICKER_CPP
+    assert "403" in PICKER_CPP.split("HeatWhisperPickerHandler::require_post_access_")[1] \
+                             .split("HeatWhisperPickerHandler::dispatch_cmd_")[0]
 
 
 def test_alarm_reset_button_is_runtime_control_only():
     create = CPP.split("void HeatWhisperComponent::create_entities()")[1] \
-                .split("void HeatWhisperComponent::setup()")[0]
+                .split("void HeatWhisperComponent::capture_loop_thread_")[0]
     assert "control_enabled()" in create
-    assert "is_modbus()" in create
     assert "App.register_button" in create

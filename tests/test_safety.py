@@ -1,15 +1,20 @@
 # tests/test_safety.py — host C++ unit tests for safety.h, register tier
 # classification tests, catalog check, and picker UI / NVS migration wiring.
+import gzip
 import json
 import os
 import re
 import subprocess
+import sys
 import tempfile
 
 REPO = os.path.join(os.path.dirname(__file__), "..")
 SAFETY_H = os.path.join(REPO, "components", "heatwhisper", "safety.h")
 HDR = os.path.join(REPO, "components", "heatwhisper", "heatwhisper.h")
 CPP = os.path.join(REPO, "components", "heatwhisper", "heatwhisper.cpp")
+PICKER_CPP = os.path.join(REPO, "components", "heatwhisper", "picker_handler.cpp")
+PICKER_HTML = os.path.join(REPO, "components", "heatwhisper", "picker.html")
+PICKER_UI_H = os.path.join(REPO, "components", "heatwhisper", "picker_ui.h")
 CAT_H = os.path.join(REPO, "components", "heatwhisper", "catalog.h")
 MDIR = os.path.join(REPO, "components", "heatwhisper", "models")
 
@@ -274,20 +279,21 @@ def test_catalog_header_has_all_tiers_and_nonzero_strs():
     cat = open(CAT_H).read()
     # HwMeta rows live in per-model arrays; title/unit/options use shared-pool indices.
     row_re = re.compile(
-        r'\{(\d+),(-?\d+),(\d+),(\d+),(-?\d+),(-?\d+),(\d+),(\d+),'
+        r'\{(\d+),(-?\d+),(\d+),(\d+),(-?\d+),(-?\d+),'
         r'\d+,\d+,(\d+),(\d+),(\d+),-?\d+,\d+\}')
     rows = list(row_re.finditer(cat))
     tiers = {int(m.group(4)) for m in rows}
     assert tiers == {0, 1, 2, 3}, f"expected tiers {{0,1,2,3}}, got {tiers}"
 
-    strs = [m.groups()[8:11] for m in rows]
+    strs = [m.groups()[6:9] for m in rows]
     assert any(int(dc) and int(uom) and int(sc) for dc, uom, sc in strs), \
         "catalog lost non-zero unit/device_class indices"
 
 
 def test_heatwhisper_wires_safety_and_picker_ui():
     h = open(HDR).read()
-    cpp = open(CPP).read()
+    cpp = open(CPP).read() + open(PICKER_CPP).read()
+    html = open(PICKER_HTML).read()
     assert '#include "safety.h"' in h
     assert "uint64_t ro_mask = 0" in h
 
@@ -298,17 +304,16 @@ def test_heatwhisper_wires_safety_and_picker_ui():
     assert "safety::clamp_raw_from_float" in cpp
     assert "safety::parse_selection_csv" in cpp
 
-    lj = cpp.split("HeatWhisperPickerHandler::list_json_")[1].split("HeatWhisperPickerHandler::handle_save_")[0]
+    lj = open(PICKER_CPP).read().split("HeatWhisperPickerHandler::list_json_")[1] \
+                             .split("HeatWhisperPickerHandler::handle_save_")[0]
     assert '\\"tier\\"' in lj and '\\"ro\\"' in lj and '\\"uncl\\"' in lj
 
-    html = cpp.split("HW_PICKER_HTML[] =")[1].split("bool HeatWhisperPickerHandler::canHandle")[0]
     for needle in ('id="adv"', 'id="tf"', 'Read-only (sensor)', ':r', 'confirm('):
         assert needle in html, f"missing picker UI element/logic: {needle}"
 
 
 def test_picker_ro_checkbox_gated_on_control():
-    cpp = open(CPP).read()
-    html = cpp.split("HW_PICKER_HTML[] =")[1].split("bool HeatWhisperPickerHandler::canHandle")[0]
+    html = open(PICKER_HTML).read()
     assert "roc" in html
     ro = html.split("function roHtml")[1].split("function ")[0]
     assert "disabled" in ro, "roHtml must disable roc checkbox"
@@ -317,3 +322,33 @@ def test_picker_ro_checkbox_gated_on_control():
     assert "Writable needs control" in html
     assert "!(curMeta&&curMeta.security_mode==='control')||!!r.uncl" in html
     assert "PO.disabled=!(j.security_mode==='control')" in html
+
+
+def test_picker_ui_sync():
+    script = os.path.join(REPO, "scripts", "build_picker_ui.py")
+    proc = subprocess.run([sys.executable, script, "--check"], capture_output=True, text=True)
+    assert proc.returncode == 0, f"picker_ui.h out of sync:\n{proc.stdout}\n{proc.stderr}"
+
+    ui_hdr = open(PICKER_UI_H, encoding="utf-8").read()
+    raw_bytes = [int(x, 16) for x in re.findall(r"0x[0-9a-fA-F]{2}", ui_hdr)]
+    gz_bytes = bytes(raw_bytes)
+    assert 0 < len(gz_bytes) < 8192
+    assert gzip.decompress(gz_bytes) == open(PICKER_HTML, "rb").read()
+
+    html = open(PICKER_HTML, encoding="utf-8").read()
+    for needle in (
+        "X-HeatWhisper-Request",
+        'id="predef"',
+        'id="preopt"',
+        'id="refbtn"',
+        'id="savebar"',
+        'id="maint"',
+        "new Map",
+        "NMM",
+        'id="otabox"',
+        "/heatwhisper/ota/upload",
+        ".factory.bin",
+        "application/octet-stream",
+    ):
+        assert needle in html, f"missing picker.html element/logic: {needle}"
+    assert "regs.find(" not in html

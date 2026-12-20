@@ -101,28 +101,17 @@ mqtt:
 
 ---
 
-## Experimental Models & Modbus-RTU (`experimental_models: true`)
+## Experimental Models (`experimental_models: true`)
 
-Default firmware builds compile **NIBE F/VVM stable** only (the 15 NIBE F/VVM models) and use native NIBE RS485 slave mode with automatic model detection.
+Default firmware builds compile **NIBE F/VVM stable** only (the 15 NIBE F/VVM models) and use native NIBE `0x20` MODBUS40 slave emulation with automatic `0x6D` model detection.
 
-All other brands/models (`SMO40`, `VVMS320`, `S1255`, `Thermia_Genesis`, `Lambda_EUL`, `Daikin_Altherma3`, `Mitsubishi_Ecodan`, `Dimplex_WPM`, etc.) and Modbus-RTU require `experimental_models: true` in YAML:
+The unverified `SMO40` controller map requires `experimental_models: true` in YAML:
 
 ```yaml
 heatwhisper:
   experimental_models: true
-  protocol: modbus_rtu
-  model: F750        # required in modbus mode
-  modbus_address: 1  # peer address
+  # model: SMO40  # optional pin; leave unset to autodetect from 0x6D
 ```
-
-- **Runtime picker vs. fresh install:** Picker-based mode changes require a known active model. For a fresh or unknown MODBUS40 install, set `protocol` and `model` in YAML and flash (plus `experimental_models: true`); the picker cannot bootstrap an unknown model. Once a known model is active and `experimental_models: true` is compiled in, the picker can switch between supported NIBE and Modbus-RTU transports and reboot without recompiling.
-- **NIBE MODBUS40 accessory wiring:** Connect the MODBUS40 accessory `X2` terminals → RS485 A/B transceiver (`9600 8N1`) and enable MODBUS40 in the pump installer menu. Writes to MODBUS40 models use single-register `FC16` only, never `FC06` (enforced from `transports.json` `write_fc`).
-
-### Experimental Modbus-RTU Caveats
-
-- **Static YAML `uart:` settings:** `transports.json` baud/parity metadata is not applied dynamically; configure matching `baud_rate`, `parity`, and `flow_control_pin` in your board YAML.
-- **`FC01` / `FC02` skipped:** Coil (`FC01`) and discrete-input (`FC02`) reads (for example in `Thermia_Genesis`) are logged and skipped rather than coerced into `FC03`.
-- **Single-register `FC16` writes only:** Multi-register block writes (for example `Lambda_EUL` `3006–3009`) are not implemented.
 
 ---
 

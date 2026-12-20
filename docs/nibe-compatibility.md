@@ -1,6 +1,6 @@
 # NIBE Compatibility Matrix
 
-Only **NIBE F/VVM** models in `NIBE_STABLE_MODELS` (`F1145`, `F1155`, `F1245`, `F1255`, `F1345`, `F1355`, `F370`, `F470`, `F730`, `F750`, `VVM225`, `VVM310`, `VVM320`, `VVM325`, `VVM500`) are compiled into default builds. Non-NIBE maps, `SMO40`, and `modbus_rtu` require `experimental_models: true`.
+Only **NIBE F/VVM** models in `NIBE_STABLE_MODELS` (`F1145`, `F1155`, `F1245`, `F1255`, `F1345`, `F1355`, `F370`, `F470`, `F730`, `F750`, `VVM225`, `VVM310`, `VVM320`, `VVM325`, `VVM500`) are compiled into default builds. Experimental `SMO40` requires `experimental_models: true`.
 
 > **Evidence policy:** A combination is marked `verified` only after a dated hardware-in-loop test (see [`docs/testing/hardware-in-loop.md`](testing/hardware-in-loop.md)) and optional sanitized frame capture. Synthetic CI replay tests are **not** hardware proof and do not promote rows from `pending`.
 

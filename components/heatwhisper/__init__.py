@@ -43,20 +43,12 @@ def _consume_picker_sockets(config):
     return config
 
 
-def _validate_experimental_gate(config):
-    if config["protocol"] == "modbus_rtu" and not config["experimental_models"]:
-        raise cv.Invalid("protocol: modbus_rtu is experimental; set experimental_models: true to opt in")
-    return config
-
-
 CONFIG_SCHEMA = cv.All(
     cv.Schema({
         cv.GenerateID(): cv.declare_id(HeatWhisper),
-        cv.Optional("protocol", default="nibe"): cv.one_of("nibe", "modbus_rtu"),
         cv.Optional("security_profile", default="universal"): cv.one_of("universal", "hardened"),
         cv.Optional("experimental_models", default=False): cv.boolean,
         cv.Optional("model", default=""): cv.string,
-        cv.Optional("modbus_address", default=1): cv.int_range(min=1, max=247),
         cv.Optional(CONF_EXTRA_POLL, default=[]): cv.ensure_list(cv.int_),
         cv.Optional("flow_control_pin"): pins.gpio_output_pin_schema,
         cv.Optional(CONF_LAST_WRITE_REGISTER_ID): cv.use_id(sensor.Sensor),
@@ -64,7 +56,6 @@ CONFIG_SCHEMA = cv.All(
         cv.GenerateID(CONF_PICKER_ID): cv.declare_id(HeatWhisperPickerHandler),
         cv.GenerateID(CONF_WEB_SERVER_BASE_ID): cv.use_id(web_server_base.WebServerBase),
     }).extend(uart.UART_DEVICE_SCHEMA),  # provides uart_id (register_uart_device needs it)
-    _validate_experimental_gate,
     _consume_picker_sockets,
 )
 
@@ -184,22 +175,10 @@ async def to_code(config):
             models[name] = json.load(fh)
     hints_path = os.path.join(os.path.dirname(__file__), "entity_hints.json")
     hints = json.load(open(hints_path)) if os.path.exists(hints_path) else {}
-    transports_path = os.path.join(os.path.dirname(__file__), "transports.json")
-    transports = ({k: v for k, v in json.load(open(transports_path)).items()
-                   if k in models} if os.path.exists(transports_path) else {})
-    protocol = config["protocol"]
-    if protocol == "modbus_rtu":
-        if not config["model"] or config["model"] not in transports:
-            raise cv.Invalid("modbus_rtu protocol requires model: one of " + ", ".join(sorted(transports)))
-        _LOGGER.warning(
-            "HeatWhisper protocol 'modbus_rtu' is experimental: HW_TRANSPORTS baud/parity are not applied dynamically; ensure YAML uart: settings match the bus"
-        )
     cg.add(var.set_experimental_models(experimental))
-    cg.add(var.set_protocol_is_modbus(protocol == "modbus_rtu"))
     profile = config["security_profile"].upper()
     cg.add(var.set_security_profile(cg.RawExpression(
         f"esphome::heatwhisper::SecurityProfile::{profile}")))
-    cg.add(var.set_modbus_address(config["modbus_address"]))
     cg.add(var.set_model(config["model"]))
     # ponytail: entity strings (unit/device_class) live in codegen string tables;
     # runtime-created entities can only reference them by index, so register the
@@ -220,7 +199,7 @@ async def to_code(config):
     if str_idx["dc"]:
         cg.add_define("USE_ENTITY_DEVICE_CLASS")
     catalog_out = os.path.join(os.path.dirname(__file__), "catalog.h")
-    catalog_src = generate_catalog_header(models, hints, transports, str_idx)
+    catalog_src = generate_catalog_header(models, hints, str_idx)
     try:
         with open(catalog_out) as fh:
             if fh.read() == catalog_src:

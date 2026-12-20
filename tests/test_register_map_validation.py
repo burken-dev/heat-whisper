@@ -30,8 +30,6 @@ def _valid_row(**overrides):
         "unit": "°C",
         "min": "-500",
         "max": "500",
-        "mb_fc": 3,
-        "word_order": "ABCD",
     }
     row.update(overrides)
     return row
@@ -61,8 +59,6 @@ def test_validator_accepts_valid_synthetic_map(tmp_path):
     ([_valid_row(), _valid_row(titel="Changed Title")], "conflicting metadata"),
     ([_valid_row(size="f32")], "invalid size"),
     ([_valid_row(mode="W")], "invalid mode"),
-    ([_valid_row(mb_fc=6)], "invalid mb_fc"),
-    ([_valid_row(word_order="DCBA")], "invalid word_order"),
     ([_valid_row(factor="1.5")], "non-integer factor"),
     ([_valid_row(min="-29.9")], "non-integer min"),
     ([_valid_row(max="99.9")], "non-integer max"),

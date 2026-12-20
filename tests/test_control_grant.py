@@ -6,7 +6,11 @@ import os
 import subprocess
 import tempfile
 
-from tests.test_runtime_catalog import STUBS as BASE_STUBS
+from tests.test_runtime_catalog import (
+    COMPONENT_CPPS,
+    COMPONENT_CPP_PATHS,
+    STUBS as BASE_STUBS,
+)
 
 REPO = os.path.join(os.path.dirname(__file__), "..")
 COMP = os.path.join(REPO, "components", "heatwhisper")
@@ -73,7 +77,8 @@ STUBS["esphome/components/web_server_base/web_server_base.h"] = STUBS[
 )
 
 HARNESS = r"""
-#include "heatwhisper.cpp"
+#include "heatwhisper.h"
+#include "picker.h"
 #include <cassert>
 #include <cstdio>
 #include <cstring>
@@ -83,11 +88,7 @@ using namespace esphome::heatwhisper;
 
 struct TestHW : HeatWhisperComponent {
   using HeatWhisperComponent::activate_model_;
-  using HeatWhisperComponent::modbus_;
   using HeatWhisperComponent::on_frame_;
-  using HeatWhisperComponent::on_modbus_frame_;
-  using HeatWhisperComponent::pending_addr_;
-  using HeatWhisperComponent::poll_one_;
   using HeatWhisperComponent::writes_;
 };
 
@@ -396,18 +397,15 @@ int main() {
 
     reset_all();
     store_grant(valid_grant("F750", 1));
-    TestHW modbus;
-    modbus.set_api_provisioned_for_test(true);
-    modbus.set_picker_unlocked(true);
-    modbus.set_protocol_is_modbus(true);
-    modbus.set_model("F750");
-    modbus.setup();
-    assert(modbus.security_mode() == SecurityMode::CONTROL);
-    assert(!modbus.request_alarm_reset());
-    assert(modbus.writes_.empty());
+    TestHW legacy_protocol;
+    legacy_protocol.set_api_provisioned_for_test(true);
+    legacy_protocol.set_model("F750");
+    legacy_protocol.setup();
+    assert(legacy_protocol.security_mode() == SecurityMode::CLAIMED);
+    assert(!stored_grant_valid());
+    assert(!legacy_protocol.request_alarm_reset());
+    assert(legacy_protocol.writes_.empty());
     assert(App.buttons.empty());
-    TestPicker modbus_picker(&modbus);
-    assert(modbus_picker.post("/heatwhisper/reset_alarm", {}) == 403);
 
     reset_all();
     store_grant(valid_grant());
@@ -596,35 +594,6 @@ int main() {
     hear_data(f1345);
     assert(f1345.register_write_allowed(47011));
     assert(f1345.meta_for(47011)->rw == 1);
-
-    reset_all();
-    store_grant(valid_grant("F750", 1));
-    TestHW modbus;
-    modbus.set_api_provisioned_for_test(true);
-    modbus.set_protocol_is_modbus(true);
-    modbus.set_model("F750");
-    modbus.setup();
-    assert(modbus.security_mode() == SecurityMode::CONTROL);
-    assert(!modbus.register_write_allowed(47011));
-    modbus.poll_one_();
-    uint8_t response[7] = {1, 3, 2, 0, 0, 0, 0};
-    uint16_t crc = HeatWhisperComponent::crc16_modbus(response, 5);
-    response[5] = crc & 0xFF;
-    response[6] = crc >> 8;
-    modbus.on_modbus_frame_(response, sizeof(response));
-    assert(modbus.bus_healthy());
-    assert(modbus.register_write_allowed(47011));
-    modbus.queue_write(47011, 5);
-    assert(modbus.writes_.size() == 1);
-    modbus.writes_.pop_sent();
-
-    stub_millis = 29999;
-    assert(modbus.bus_healthy());  // Modbus timeout is 30000 ms
-    stub_millis = 30000;
-    assert(!modbus.bus_healthy());
-    assert(!modbus.register_write_allowed(47011));
-    modbus.queue_write(47011, 9);
-    assert(modbus.writes_.empty());
   }
 
   // 8. enable_control validates active model, protocol, and exact firmware;
@@ -750,47 +719,6 @@ int main() {
                                 {"firmware", HW_FW_VERSION}}) == 409);
 
     reset_all();
-    TestHW modbus;
-    modbus.set_api_provisioned_for_test(true);
-    modbus.set_picker_unlocked(true);
-    modbus.set_protocol_is_modbus(true);
-    modbus.set_model("F750");
-    modbus.setup();
-    TestPicker modbus_picker(&modbus);
-    assert(modbus_picker.post("/heatwhisper/control/enable",
-                              {{"model", "F750"}, {"protocol", "0"},
-                               {"firmware", HW_FW_VERSION}}) == 400);
-    assert(modbus_picker.post("/heatwhisper/control/enable",
-                              {{"model", "F750"}, {"protocol", "2"},
-                               {"firmware", HW_FW_VERSION}}) == 400);
-    assert(modbus_picker.post("/heatwhisper/control/enable",
-                              {{"model", "F750"}, {"protocol", "1"},
-                               {"firmware", HW_FW_VERSION}}) == 200);
-    assert(modbus_picker.last_body_ == "saved,reboot");
-    ControlGrant modbus_pending = stored_grant();
-    assert(modbus_pending.pending_reboot == 1 && modbus_pending.protocol == 1);
-    assert(std::strcmp(modbus_pending.confirmed_model, "F750") == 0);
-    assert(modbus.security_mode() == SecurityMode::CLAIMED);
-
-    HeatWhisperSelection controls{};
-    controls.version = 2;
-    controls.count = 1;
-    controls.addrs[0] = 47011;
-    store_selection(controls);
-    TestHW modbus_rebooted;
-    modbus_rebooted.set_api_provisioned_for_test(true);
-    modbus_rebooted.set_picker_unlocked(true);
-    modbus_rebooted.set_protocol_is_modbus(true);
-    modbus_rebooted.set_model("F750");
-    modbus_rebooted.setup();
-    assert(stored_grant().pending_reboot == 0);
-    assert(modbus_rebooted.security_mode() == SecurityMode::CONTROL);
-    assert(App.numbers.size() == 1 && App.numbers.front() == "Heat Offset S1");
-    assert(App.buttons.empty());
-    TestPicker modbus_rebooted_picker(&modbus_rebooted);
-    assert(modbus_rebooted_picker.post("/heatwhisper/reset_alarm", {}) == 403);
-
-    reset_all();
     TestHW claimed;
     claimed.set_api_provisioned_for_test(true);
     claimed.set_model("F750");
@@ -852,14 +780,28 @@ int main() {
     assert(!stored_grant_valid());
   }
 
-  // 10. Runtime mode switches to Modbus require experimental_models: true;
-  //     a saved protocol change revokes the grant and queued writes immediately.
+  // 10. Non-NIBE mode POSTs are rejected; legacy mode!=0 NVS records fall back to NIBE;
+  //     a saved model change revokes the grant and queued writes immediately.
   {
+    reset_all();
+    store_grant(valid_grant());
+    HeatWhisperMode legacy_mode{};
+    legacy_mode.version = 1;
+    legacy_mode.mode = 1;
+    std::strncpy(legacy_mode.model, "F750", sizeof(legacy_mode.model) - 1);
+    global_preferences->make_preference<HeatWhisperMode>(HW_MODE_TYPE, true).save(&legacy_mode);
+    TestHW legacy;
+    legacy.set_api_provisioned_for_test(true);
+    legacy.setup();
+    assert(legacy.get_model().empty());  // legacy mode=1 did not restore modbus pin
+    assert(legacy.security_mode() == SecurityMode::CLAIMED);
+
     reset_all();
     store_grant(valid_grant());
     TestHW hw;
     hw.set_api_provisioned_for_test(true);
     hw.set_picker_unlocked(true);
+    hw.set_experimental_models(true);
     hw.set_model("F750");
     hw.setup();
     hear_data(hw);
@@ -867,13 +809,12 @@ int main() {
     assert(hw.writes_.size() == 1);
     TestPicker picker(&hw);
     assert(picker.post("/heatwhisper/registers/mode",
-                       {{"mode", "modbus"}, {"model", "F750"}}) == 403);
+                       {{"mode", "modbus"}, {"model", "F750"}}) == 400);
     assert(stored_grant_valid());
     assert(hw.writes_.size() == 1);
 
-    hw.set_experimental_models(true);
     assert(picker.post("/heatwhisper/registers/mode",
-                       {{"mode", "modbus"}, {"model", "F750"}}) == 200);
+                       {{"mode", "nibe"}, {"model", "F1255"}}) == 200);
     assert(!stored_grant_valid());
     assert(hw.security_mode() == SecurityMode::CLAIMED);
     assert(hw.writes_.empty());
@@ -914,7 +855,6 @@ int main() {
     TestPicker unknown_picker(&unknown);
     assert(unknown_picker.post("/heatwhisper/registers/save", {{"addrs", "40004"}}) == 409);
     assert(unknown_picker.post("/heatwhisper/registers/mode", {{"mode", "nibe"}, {"model", "F750"}}) == 409);
-    assert(unknown_picker.post("/heatwhisper/registers/mode", {{"mode", "modbus"}, {"model", "F750"}}) == 409);
 
     reset_all();
     TestHW claimed;
@@ -1039,15 +979,16 @@ def _compile_and_run():
         with open(src, "w") as fh:
             fh.write(HARNESS)
         proc = subprocess.run(
-            ["g++", "-std=c++17", "-Wall", "-Werror", "-DUSE_NETWORK", src, "-o", exe,
-             f"-I{td}", f"-I{COMP}"], capture_output=True, text=True)
+            ["g++", "-std=c++17", "-Wall", "-Werror", "-DUSE_NETWORK",
+             src, *COMPONENT_CPP_PATHS, "-o", exe, f"-I{td}", f"-I{COMP}"],
+            capture_output=True, text=True)
         assert proc.returncode == 0, f"compile failed:\n{proc.stderr}"
         proc = subprocess.run([exe], capture_output=True, text=True)
         assert proc.returncode == 0, f"harness failed:\n{proc.stdout}\n{proc.stderr}"
         assert "control grant harness ok" in proc.stdout
 
 
-def test_experimental_gate_and_unsupported_fc_skip():
+def test_experimental_model_gate():
     from components.heatwhisper.registers import generate_catalog_header
     models = {
         "F750": [
@@ -1055,18 +996,13 @@ def test_experimental_gate_and_unsupported_fc_skip():
              "titel": "BT1 Outdoor", "unit": "°C", "min": "-500", "max": "500"},
         ],
         "SMO40": [
-            {"register": "20001", "factor": 1, "size": "u8", "mode": "R",
-             "mb_fc": 1, "titel": "Coil One", "unit": ""},
-            {"register": "20002", "factor": 1, "size": "u8", "mode": "R",
-             "mb_fc": 2, "titel": "Discrete Two", "unit": ""},
+            {"register": "40004", "factor": 10, "size": "s16", "mode": "R",
+             "titel": "BT1 Outdoor", "unit": "°C", "min": "-500", "max": "500"},
             {"register": "47011", "factor": 1, "size": "s8", "mode": "R/W",
-             "mb_fc": 3, "titel": "Heat Offset S1", "unit": "", "min": "-10", "max": "10"},
+             "titel": "Heat Offset S1", "unit": "", "min": "-10", "max": "10"},
         ],
     }
-    transports = {
-        "SMO40": {"protocol": "modbus_rtu", "baud": 9600, "parity": "NONE", "address": 1, "write_fc": 16},
-    }
-    cat = generate_catalog_header(models, {}, transports)
+    cat = generate_catalog_header(models, {})
     stubs = dict(STUBS)
     stubs["esphome/components/uart/uart.h"] = """\
 #pragma once
@@ -1092,7 +1028,8 @@ class UARTDevice {
 """
     stubs["catalog.h"] = cat
     exp_harness = r"""
-#include "heatwhisper.cpp"
+#include "heatwhisper.h"
+#include "picker.h"
 #include <cassert>
 #include <cstdio>
 #include <cstring>
@@ -1101,8 +1038,6 @@ using namespace esphome;
 using namespace esphome::heatwhisper;
 
 struct TestHW : HeatWhisperComponent {
-  using HeatWhisperComponent::poll_one_;
-  using HeatWhisperComponent::polled_;
   using HeatWhisperComponent::record_bus_success_;
   using HeatWhisperComponent::writes_;
 };
@@ -1152,7 +1087,7 @@ int main() {
   std::string j1 = p1.list_json();
   assert(j1.find("\"experimental_models\":0") != std::string::npos);
   assert(j1.find("{\"m\":\"SMO40\"") == std::string::npos);
-  assert(j1.find("\"modbus_models\":[]") != std::string::npos);
+  assert(j1.find("\"modbus_models\"") == std::string::npos);
   assert(p1.post("/heatwhisper/registers/mode", {{"mode", "nibe"}, {"model", "SMO40"}}) == 403);
 
   locked_exp.set_experimental_models(true);
@@ -1160,22 +1095,7 @@ int main() {
   std::string j2 = p1.list_json();
   assert(j2.find("\"experimental_models\":1") != std::string::npos);
   assert(j2.find("{\"m\":\"SMO40\"") != std::string::npos);
-  assert(j2.find("\"modbus_models\":[\"SMO40\"]") != std::string::npos);
-
-  // FC01 and FC02 must be skipped cleanly rather than coerced to FC03.
-  stub_pref_store().clear();
-  TestHW modbus;
-  modbus.set_experimental_models(true);
-  modbus.set_protocol_is_modbus(true);
-  modbus.set_model("SMO40");
-  modbus.setup();
-  modbus.polled_ = {20001, 20002};
-  stub_tx_bytes.clear();
-  modbus.poll_one_();
-  assert(stub_tx_bytes.empty());
-  modbus.polled_ = {20001, 20002, 47011};
-  modbus.poll_one_();
-  assert(stub_tx_bytes.size() == 8 && stub_tx_bytes[1] == 3);
+  assert(p1.post("/heatwhisper/registers/mode", {{"mode", "modbus"}, {"model", "SMO40"}}) == 400);
   printf("experimental gate harness ok\n");
   return 0;
 }
@@ -1200,9 +1120,11 @@ int main() {
         exe = os.path.join(td, "harness")
         with open(src, "w") as fh:
             fh.write(exp_harness)
+        comp_cpps = [os.path.join(comp_td, name) for name in COMPONENT_CPPS]
         proc = subprocess.run(
-            ["g++", "-std=c++17", "-Wall", "-Werror", "-DUSE_NETWORK", src, "-o", exe,
-             f"-I{td}", f"-I{comp_td}"], capture_output=True, text=True)
+            ["g++", "-std=c++17", "-Wall", "-Werror", "-DUSE_NETWORK",
+             src, *comp_cpps, "-o", exe, f"-I{td}", f"-I{comp_td}"],
+            capture_output=True, text=True)
         assert proc.returncode == 0, f"compile failed:\n{proc.stderr}"
         proc = subprocess.run([exe], capture_output=True, text=True)
         assert proc.returncode == 0, f"harness failed:\n{proc.stdout}\n{proc.stderr}"
@@ -1236,34 +1158,39 @@ def test_component_wires_control_authorization():
     assert "register_write_allowed(addr)" in queue
     assert queue.index("register_write_allowed(addr)") < queue.index("writes_.enqueue(")
 
-    setup = cpp.split("void HeatWhisperComponent::setup")[1].split("static std::string hw_hex")[0]
+    setup = cpp.split("void HeatWhisperComponent::setup()")[1].split("void HeatWhisperComponent::loop()")[0]
     assert "load_grant_()" in setup
     mode_check = cpp.split("SecurityMode HeatWhisperComponent::security_mode")[1] \
                        .split("bool HeatWhisperComponent::enable_control")[0]
     assert "HW_FW_VERSION" not in mode_check  # OTA does not invalidate a matching grant
 
-    save = cpp.split("HeatWhisperPickerHandler::handle_save_")[1] \
-              .split("HeatWhisperPickerHandler::handle_mode_save_")[0]
-    assert "!this->parent_->api_provisioned()" in save
-    assert "!this->parent_->picker_unlocked()" in save
+    picker_cpp = open(os.path.join(COMP, "picker_handler.cpp")).read()
+    post_gate = picker_cpp.split("HeatWhisperPickerHandler::require_post_access_")[1] \
+                          .split("HeatWhisperPickerHandler::dispatch_cmd_")[0]
+    assert "!this->parent_->api_provisioned()" in post_gate
+    assert "!this->parent_->picker_unlocked()" in post_gate
+    save = picker_cpp.split("HeatWhisperPickerHandler::handle_save_")[1] \
+                     .split("HeatWhisperPickerHandler::handle_mode_save_")[0]
+    assert "require_post_access_(request, true)" in save
     assert "model_known()" in save
     assert "parent_->meta_for" in save
 
-    announce = cpp.split("if (f[3] == 0x6D)")[1].split("} else {")[0]
+    nibe_cpp = open(os.path.join(COMP, "nibe_bus.cpp")).read()
+    announce = nibe_cpp.split("if (f[3] == 0x6D)")[1].split("} else {")[0]
     assert "revoke_control_grant()" in announce
 
 
 def test_startup_alarm_reset_is_removed():
     cpp = open(CPP).read()
-    setup = cpp.split("void HeatWhisperComponent::setup")[1] \
-                .split("static std::string hw_hex")[0]
+    setup = cpp.split("void HeatWhisperComponent::setup()")[1] \
+                .split("void HeatWhisperComponent::loop()")[0]
     assert "queue_write(45171" not in setup
 
 
 def test_picker_multithreaded_dispatch():
     mt_harness = r"""
-#define HW_TEST_THREADS 1
-#include "heatwhisper.cpp"
+#include "heatwhisper.h"
+#include "picker.h"
 #include <atomic>
 #include <cassert>
 #include <cstdio>
@@ -1379,8 +1306,9 @@ int main() {
         with open(src, "w") as fh:
             fh.write(mt_harness)
         proc = subprocess.run(
-            ["g++", "-std=c++17", "-Wall", "-Werror", "-pthread", "-DUSE_NETWORK", src,
-             "-o", exe, f"-I{td}", f"-I{COMP}"],
+            ["g++", "-std=c++17", "-Wall", "-Werror", "-pthread", "-DUSE_NETWORK",
+             "-DHW_TEST_THREADS=1", src, *COMPONENT_CPP_PATHS, "-o", exe,
+             f"-I{td}", f"-I{COMP}"],
             capture_output=True, text=True)
         assert proc.returncode == 0, f"compile failed:\n{proc.stderr}"
         proc = subprocess.run([exe], capture_output=True, text=True, timeout=15)

@@ -6,6 +6,7 @@ import subprocess
 import tempfile
 
 from tests.test_control_grant import STUBS as CONTROL_STUBS
+from tests.test_runtime_catalog import COMPONENT_CPP_PATHS
 
 REPO = os.path.join(os.path.dirname(__file__), "..")
 COMP = os.path.join(REPO, "components", "heatwhisper")
@@ -78,7 +79,8 @@ def test_f750_synthetic_fixture_replay():
         )
 
     harness = r"""
-#include "heatwhisper.cpp"
+#include "heatwhisper.h"
+#include "picker.h"
 #include <cassert>
 #include <cmath>
 #include <cstdio>
@@ -216,8 +218,8 @@ class UARTDevice {
         with open(src, "w") as fh:
             fh.write(harness)
         proc = subprocess.run(
-            ["g++", "-std=c++17", "-Wall", "-Werror", "-DUSE_NETWORK", src, "-o", exe,
-             f"-I{td}", f"-I{COMP}"],
+            ["g++", "-std=c++17", "-Wall", "-Werror", "-DUSE_NETWORK",
+             src, *COMPONENT_CPP_PATHS, "-o", exe, f"-I{td}", f"-I{COMP}"],
             capture_output=True, text=True)
         assert proc.returncode == 0, f"compile failed:\n{proc.stderr}"
         proc = subprocess.run([exe], capture_output=True, text=True)
@@ -227,7 +229,8 @@ class UARTDevice {
 
 def test_post_write_priority_readback_replay():
     harness = r"""
-#include "heatwhisper.cpp"
+#include "heatwhisper.h"
+#include "picker.h"
 #include <cassert>
 #include <cmath>
 #include <cstdio>
@@ -368,8 +371,8 @@ class UARTDevice {
         with open(src, "w") as fh:
             fh.write(harness)
         proc = subprocess.run(
-            ["g++", "-std=c++17", "-Wall", "-Werror", "-DUSE_NETWORK", src, "-o", exe,
-             f"-I{td}", f"-I{COMP}"],
+            ["g++", "-std=c++17", "-Wall", "-Werror", "-DUSE_NETWORK",
+             src, *COMPONENT_CPP_PATHS, "-o", exe, f"-I{td}", f"-I{COMP}"],
             capture_output=True, text=True)
         assert proc.returncode == 0, f"compile failed:\n{proc.stderr}"
         proc = subprocess.run([exe], capture_output=True, text=True)

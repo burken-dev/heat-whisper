@@ -7,7 +7,7 @@ import tempfile
 
 import yaml
 
-from tests.test_runtime_catalog import STUBS as BASE_STUBS
+from tests.test_runtime_catalog import COMPONENT_CPP_PATHS, STUBS as BASE_STUBS
 
 REPO = os.path.join(os.path.dirname(__file__), "..")
 COMP = os.path.join(REPO, "components", "heatwhisper")
@@ -195,7 +195,8 @@ class UARTDevice {
 """
 
 COMPONENT_HARNESS = r"""
-#include "heatwhisper.cpp"
+#include "heatwhisper.h"
+#include "picker.h"
 #include <cassert>
 #include <cmath>
 #include <cstdint>
@@ -210,11 +211,6 @@ struct TestHW : HeatWhisperComponent {
   using HeatWhisperComponent::grant_;
   using HeatWhisperComponent::grant_present_;
   using HeatWhisperComponent::on_frame_;
-  using HeatWhisperComponent::on_modbus_frame_;
-  using HeatWhisperComponent::pending_;
-  using HeatWhisperComponent::pending_cnt_;
-  using HeatWhisperComponent::pending_fc_;
-  using HeatWhisperComponent::poll_one_;
   using HeatWhisperComponent::sensors_;
   using HeatWhisperComponent::writes_;
 };
@@ -262,20 +258,13 @@ static sensor::Sensor *sensor_for(TestHW &hw, uint16_t addr) {
   return nullptr;
 }
 
-static void append_crc(std::vector<uint8_t> &frame) {
-  uint16_t crc = HeatWhisperComponent::crc16_modbus(frame.data(), frame.size() - 2);
-  frame[frame.size() - 2] = crc & 0xFF;
-  frame[frame.size() - 1] = crc >> 8;
-}
-
-static void enable_control(TestHW &hw, uint8_t protocol) {
+static void enable_control(TestHW &hw) {
   hw.set_api_provisioned_for_test(true);
-  hw.set_protocol_is_modbus(protocol == 1);
   hw.set_model("F750");
   hw.setup();
   ControlGrant grant{};
   grant.version = kControlGrantVersion;
-  grant.protocol = protocol;
+  grant.protocol = 0;
   std::strncpy(grant.confirmed_model, "F750", sizeof(grant.confirmed_model) - 1);
   hw.grant_ = grant;
   hw.grant_present_ = true;
@@ -372,132 +361,11 @@ int main() {
     assert(hw.bus_age_ms() == 1000);
   }
 
-  // Modbus: a CRC-valid response refreshes health; a corrupt one does not;
-  // the exact 30s boundary invalidates telemetry.
+  // The NIBE MODBUS40 write slot reauthorizes queued writes at transmit time.
   {
     reset_all();
     TestHW hw;
-    hw.set_protocol_is_modbus(true);
-    hw.set_model("F750");
-    hw.setup();
-    stub_millis = 1000;
-    hw.poll_one_();
-    std::vector<uint8_t> response = {1, 3, 2, 0, 0, 0, 0};
-    append_crc(response);
-    hw.on_modbus_frame_(response.data(), response.size());
-    assert(hw.bus_healthy());
-    assert(hw.bus_age_ms() == 0);
-    auto *outdoor = sensor_for(hw, 40004);
-    assert(outdoor != nullptr && outdoor->state == 0.0f);
-
-    // Modbus stale inside 60s throttle window must still publish NAN and recover
-    // with the exact same value (0.0f) when communication resumes.
-    stub_millis = 10000;
-    hw.poll_one_();
-    append_crc(response);
-    hw.on_modbus_frame_(response.data(), response.size());
-    assert(hw.bus_healthy());
-    assert(outdoor->state == 0.0f);
-    stub_millis = 40000;
-    hw.loop();
-    assert(!hw.bus_healthy());
-    assert(std::isnan(outdoor->state));
-    stub_millis = 45000;
-    hw.poll_one_();
-    hw.on_modbus_frame_(response.data(), response.size());
-    hw.on_value(40004, 0.0f);
-    assert(hw.bus_healthy());
-    assert(outdoor->state == 0.0f);
-
-    hw.poll_one_();
-    stub_millis = 74999;
-    assert(hw.bus_healthy());
-    assert(hw.bus_age_ms() == 29999);
-
-    std::vector<uint8_t> corrupt(5 + 2 * hw.pending_cnt_);
-    corrupt[0] = 1;
-    corrupt[1] = hw.pending_fc_;
-    corrupt[2] = 2 * hw.pending_cnt_;
-    append_crc(corrupt);
-    corrupt[corrupt.size() - 2] ^= 1;
-    hw.on_modbus_frame_(corrupt.data(), corrupt.size());
-    stub_millis = 75000;
-    assert(!hw.bus_healthy());
-    assert(hw.bus_age_ms() == 30000);
-
-    stub_warning_count = 0;
-    hw.loop();
-    assert(std::isnan(outdoor->state));
-    assert(stub_warning_count == 1);
-    hw.loop();
-    assert(stub_warning_count == 1);
-  }
-
-  // CRC-valid but semantically invalid read values and write ACKs do not
-  // refresh freshness or complete a queued write.
-  {
-    reset_all();
-    TestHW hw;
-    enable_control(hw, 1);
-    stub_millis = 1000;
-    hw.poll_one_();
-    std::vector<uint8_t> invalid_read = {1, 3, 2, 0x13, 0x89, 0, 0};  // 5001 > 40004 max 500
-    append_crc(invalid_read);
-    hw.on_modbus_frame_(invalid_read.data(), invalid_read.size());
-    assert(!hw.bus_healthy());
-    assert(std::isnan(sensor_for(hw, 40004)->state));
-
-    hw.poll_one_();
-    std::vector<uint8_t> valid_read = {1, 3, 2, 0, 0, 0, 0};
-    append_crc(valid_read);
-    hw.on_modbus_frame_(valid_read.data(), valid_read.size());
-    assert(hw.bus_healthy());
-
-    stub_millis = 20000;
-    hw.queue_write(47011, 5);
-    assert(hw.writes_.size() == 1);
-    hw.poll_one_();
-    std::vector<uint8_t> invalid_ack(stub_tx_bytes.begin(), stub_tx_bytes.begin() + 6);
-    invalid_ack.resize(8);
-    invalid_ack[5] = 2;  // FC16 ACK quantity must echo the requested one register
-    append_crc(invalid_ack);
-    hw.on_modbus_frame_(invalid_ack.data(), invalid_ack.size());
-    assert(hw.writes_.size() == 1);
-    assert(hw.bus_age_ms() == 19000);
-
-    stub_millis = 31000;
-    assert(!hw.bus_healthy());
-  }
-
-  // A queued Modbus write must be reauthorized at transmit time. At the
-  // exact stale boundary poll_one_ must send no frame and drop the write.
-  {
-    reset_all();
-    TestHW hw;
-    enable_control(hw, 1);
-    stub_millis = 1000;
-    hw.poll_one_();
-    std::vector<uint8_t> response = {1, 3, 2, 0, 0, 0, 0};
-    append_crc(response);
-    hw.on_modbus_frame_(response.data(), response.size());
-    assert(hw.bus_healthy());
-    hw.queue_write(47011, 5);
-    assert(hw.writes_.size() == 1);
-
-    stub_millis = 31000;
-    assert(!hw.bus_healthy());
-    stub_tx_bytes.clear();
-    hw.poll_one_();
-    assert(stub_tx_bytes.empty());
-    assert(hw.writes_.empty());
-    assert(!hw.pending_);
-  }
-
-  // The NIBE MODBUS40 write slot applies the same transmit-time policy.
-  {
-    reset_all();
-    TestHW hw;
-    enable_control(hw, 0);
+    enable_control(hw);
     stub_millis = 1000;
     hear_data(hw);
     hw.queue_write(47011, 5);
@@ -582,7 +450,7 @@ int main() {
 """
 
 
-def _compile_and_run(source, includes, executable_name):
+def _compile_and_run(source, includes, executable_name, link_component=False):
     with tempfile.TemporaryDirectory() as td:
         for rel, content in includes.items():
             path = os.path.join(td, rel)
@@ -593,8 +461,9 @@ def _compile_and_run(source, includes, executable_name):
         exe = os.path.join(td, executable_name)
         with open(src, "w") as fh:
             fh.write(source)
+        sources = [src, *(COMPONENT_CPP_PATHS if link_component else ())]
         proc = subprocess.run(
-            ["g++", "-std=c++17", "-Wall", "-Werror", "-DUSE_NETWORK", src,
+            ["g++", "-std=c++17", "-Wall", "-Werror", "-DUSE_NETWORK", *sources,
              "-o", exe, f"-I{td}", f"-I{COMP}"],
             capture_output=True, text=True,
         )
@@ -605,7 +474,7 @@ def _compile_and_run(source, includes, executable_name):
 
 def test_bus_health_freshness_rollover_and_timeouts():
     assert os.path.exists(BUS_HEALTH_H), "components/heatwhisper/bus_health.h missing"
-    _compile_and_run(HEALTH_HARNESS, {}, "bus_health")
+    _compile_and_run(HEALTH_HARNESS, {}, "bus_health", link_component=False)
 
 
 def test_component_reports_age_and_invalidates_stale_sensors_once():
@@ -614,7 +483,7 @@ def test_component_reports_age_and_invalidates_stale_sensors_once():
     stubs["esphome/components/sensor/filter.h"] = FILTER_STUB
     stubs["esphome/core/log.h"] = LOG_STUB
     stubs["esphome/components/uart/uart.h"] = UART_STUB
-    _compile_and_run(COMPONENT_HARNESS, stubs, "bus_component")
+    _compile_and_run(COMPONENT_HARNESS, stubs, "bus_component", link_component=True)
 
 
 def test_ha_bus_diagnostics_are_read_only_and_thirty_second():

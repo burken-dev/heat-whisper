@@ -50,14 +50,7 @@ heatwhisper:
   # extra_poll: [10001]  # optional poll-without-entity (bring-up sniffing)
   # WARNING: writes to addr <20000 (1xxxx range) are dropped, never sent in the 0x6B slot.
   # flow_control_pin: GPIO18  # optional RS485 auto-direction pin (absent = no direction control)
-  # Modbus-RTU mode, advanced only (NIBE via MODBUS40 accessory):
-  # No recompile needed: once a model is known and picker is unlocked in HA, pick
-  # the model under Modbus-RTU setup, Detect & save, reboot.
-  # YAML alternative (recompile):
-  #   protocol: modbus_rtu
-  #   model: F750        # required in modbus mode (one of the 15 compiled NIBE models)
-  #   modbus_address: 1  # peer address
-  #   UART baud_rate must match the gateway DIP baud.
+  # experimental_models: true  # opt-in to include experimental SMO40 controller map
 
 binary_sensor:
   - platform: template

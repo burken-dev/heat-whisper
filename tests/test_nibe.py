@@ -161,6 +161,7 @@ def test_nibe_header_has_no_esphome_deps():
 def test_heatwhisper_delegates_to_nibe():
     h = open(os.path.join(REPO, "components", "heatwhisper", "heatwhisper.h")).read()
     cpp = open(os.path.join(REPO, "components", "heatwhisper", "heatwhisper.cpp")).read()
+    nibe_cpp = open(os.path.join(REPO, "components", "heatwhisper", "nibe_bus.cpp")).read()
     wq = open(os.path.join(REPO, "components", "heatwhisper", "write_queue.h")).read()
     assert '#include "nibe.h"' in h or '#include "nibe.h"' in cpp
     assert '#include "write_queue.h"' in h
@@ -169,4 +170,4 @@ def test_heatwhisper_delegates_to_nibe():
     for sym in ("nibe::encode_poll",
                 "nibe::encode_write", "nibe::parse_model", "nibe::is_writable",
                 "nibe::build_modbus40_version", "nibe::extract_frame", "nibe::decode_data_frame"):
-        assert sym in (h + cpp + wq), f"heatwhisper must delegate to {sym}"
+        assert sym in (h + cpp + nibe_cpp + wq), f"heatwhisper must delegate to {sym}"

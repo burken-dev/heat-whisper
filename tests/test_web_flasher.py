@@ -67,9 +67,7 @@ def test_readme_links_advanced_hardware_and_complete_entities():
         "packages/security_hardened.yaml",
         "mqtt:",
         "experimental_models: true",
-        "FC01",
-        "FC02",
-        "FC16",
+        "SMO40",
     ):
         assert needle in adv, f"docs/advanced-hardware.md missing {needle!r}"
 

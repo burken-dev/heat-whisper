@@ -1,0 +1,301 @@
+<!doctype html><html><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1"><title>HeatWhisper registers</title>
+<style>
+:root{--bg:#f6f7f9;--card:#fff;--fg:#1c2430;--mut:#5b6676;--bdr:#d8dee6;--acc:#1456a0;--ok-bg:#eef6ee;--ok-fg:#1f5e24;--warn-bg:#fff8e1;--warn-bdr:#d39e00;--hi-bg:#fdeaea;--hi-bdr:#c62828;--b0-bg:#eef4ee;--b0-fg:#2b6a2b;--b1-bg:#e6f0ff;--b1-fg:#1456a0;--b2-bg:#fff3cd;--b2-fg:#856404;--b3-bg:#fde2e2;--b3-fg:#a01414;--in-bg:#fff;--bar-bg:rgba(255,255,255,.96)}
+@media(prefers-color-scheme:dark){:root{--bg:#12161c;--card:#1a2029;--fg:#e6ebf2;--mut:#9aa5b5;--bdr:#2c3543;--acc:#5fa4ff;--ok-bg:#182b1b;--ok-fg:#8ad492;--warn-bg:#2c2510;--warn-bdr:#c99700;--hi-bg:#33181a;--hi-bdr:#e05252;--b0-bg:#1a2d1c;--b0-fg:#8ad492;--b1-bg:#172842;--b1-fg:#86b7ff;--b2-bg:#332a10;--b2-fg:#f0c659;--b3-bg:#381b1e;--b3-fg:#ff8a8a;--in-bg:#12161c;--bar-bg:rgba(26,32,41,.96)}}
+*{box-sizing:border-box}
+body{font-family:system-ui,-apple-system,sans-serif;background:var(--bg);color:var(--fg);max-width:66em;margin:0 auto;padding:1em .75em 5.5em}
+h1{font-size:1.35em;margin:0}
+.top{display:flex;flex-wrap:wrap;gap:.6em;justify-content:space-between;align-items:center;margin-bottom:.6em}
+.k{color:var(--mut);font-size:.84em}
+.card{background:var(--card);border:1px solid var(--bdr);border-radius:8px;padding:.75em .9em;margin:.65em 0}
+.steps{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:.45em;margin:.65em 0}
+.step{background:var(--card);border:1px solid var(--bdr);border-radius:6px;padding:.45em .6em;font-size:.84em;color:var(--mut)}
+.step.act{border-color:var(--acc);color:var(--fg);font-weight:600}
+.step.done{background:var(--ok-bg);border-color:var(--ok-fg);color:var(--ok-fg)}
+#secbanner{background:var(--b1-bg);border-left:4px solid var(--acc);border-radius:4px;padding:.55em .75em;margin:.6em 0;font-size:.9em}
+#secbanner.locked{background:var(--warn-bg);border-left-color:var(--warn-bdr)}
+#mbanner{display:none;background:var(--warn-bg);border-left:4px solid var(--warn-bdr);border-radius:4px;padding:.55em .75em;margin:.6em 0;font-size:.9em}
+#warn{display:none;background:var(--warn-bg);border-left:4px solid var(--warn-bdr);border-radius:4px;padding:.55em .75em;margin:.6em 0;font-size:.88em}
+#warn.hi{background:var(--hi-bg);border-left-color:var(--hi-bdr)}
+.row{display:flex;flex-wrap:wrap;gap:.5em;align-items:center}
+.presets{display:flex;flex-wrap:wrap;gap:.45em;margin-bottom:.55em}
+input,select,button{font:inherit;padding:.36em .6em;border:1px solid var(--bdr);border-radius:5px;background:var(--in-bg);color:var(--fg)}
+button{cursor:pointer;font-weight:500}
+button.pri{background:var(--acc);border-color:var(--acc);color:#fff}
+button:disabled,input:disabled,select:disabled{opacity:.52;cursor:not-allowed}
+ul#list{margin:.5em 0 0;padding:0}
+#list li{list-style:none;padding:.38em .2em;border-bottom:1px solid var(--bdr);display:flex;flex-wrap:wrap;align-items:center;gap:.35em}
+#list li:last-child{border-bottom:none}
+.b{display:inline-block;padding:.08em .4em;border-radius:4px;font-size:.74em;font-weight:600;vertical-align:middle}
+.b0{background:var(--b0-bg);color:var(--b0-fg)}.b1{background:var(--b1-bg);color:var(--b1-fg)}.b2{background:var(--b2-bg);color:var(--b2-fg)}.b3{background:var(--b3-bg);color:var(--b3-fg)}.bu{border:1px solid var(--b3-fg);color:var(--b3-fg);background:transparent}
+.rng{color:var(--mut);font-size:.82em;margin-left:.2em}
+.ro{margin-left:auto;font-size:.85em;color:var(--mut);white-space:nowrap}
+.rw-warn{color:var(--b3-fg);font-size:.8em;width:100%}
+#otabox{border-top:1px solid var(--bdr);margin-top:.7em;padding-top:.65em}
+details summary{cursor:pointer;font-weight:600;padding:.2em 0}
+#savebar{position:sticky;bottom:0;z-index:10;background:var(--bar-bg);backdrop-filter:blur(4px);border:1px solid var(--bdr);border-radius:8px;padding:.6em .85em;margin-top:.8em;display:flex;flex-wrap:wrap;gap:.6em;align-items:center;box-shadow:0 -2px 10px rgba(0,0,0,.08)}
+#bcount.over{color:var(--b3-fg);font-weight:700}
+#dirty{display:none;background:var(--warn-bg);color:var(--b2-fg);border:1px solid var(--warn-bdr);border-radius:4px;padding:.1em .45em;font-size:.78em;font-weight:600}
+@media(max-width:640px){.steps{grid-template-columns:1fr}.ro{margin-left:0}#q{width:100%}}
+</style></head><body>
+<div class="top"><div><h1>HeatWhisper register picker</h1><div id="note" class="k">Loading&hellip;</div></div>
+<div class="row"><button id="refbtn" type="button">Refresh status</button><span id="refmsg" class="k"></span></div></div>
+<div class="steps" id="steps"><div class="step" id="st1">1. Unlock in HA</div><div class="step" id="st2">2. Configure / Enable Control</div><div class="step" id="st3">3. Restart HeatWhisper in HA</div></div>
+<div id="secbanner"></div>
+<div id="mbanner"></div>
+<div id="ctlbox" class="card"><strong>Heat Pump Control</strong> <span id="ctlstate" class="k"></span>
+<p id="ctlenwrap"><label><input type="checkbox" id="ctlchk"> I confirm the active model/protocol above and want to enable writable pump controls</label>
+<button id="ctlgo" type="button">Enable Heat Pump Control</button></p>
+<p id="ctldiswrap" style="display:none"><button id="ctloff" type="button">Disable Pump Control</button></p>
+<div id="ctlmsg" class="k"></div></div>
+<div class="card">
+<div class="presets"><button id="predef" type="button">Defaults (17 sensors)</button><button id="preopt" type="button">Smart Optimizer Essentials</button></div>
+<div id="ronote" class="k" style="display:none">Writable needs control — enable Heat Pump Control above, then restart, to edit Read-only checkboxes.</div>
+<div class="row"><input id="q" placeholder="Filter by address or name&hellip;" size="28">
+<select id="tf"><option value="-1">All tiers</option><option value="0">Read-only sensors</option><option value="1">Standard controls</option><option value="2">Advanced / installer</option><option value="3">High risk</option></select>
+<label><input type="checkbox" id="eo"> enabled only</label>
+<label><input type="checkbox" id="adv"> show advanced / installer &amp; high-risk</label>
+<span id="count" class="k"></span></div>
+<ul id="list"></ul>
+<div id="warn"></div>
+</div>
+<details id="maint" class="card"><summary>Device &amp; Maintenance</summary>
+<p class="row">Pump model: <select id="nm"></select> <button id="nmgo" type="button">Set model</button> <button id="nmauto" type="button">Autodetect</button> <span id="nmmsg" class="k"></span></p>
+<p class="k">Pump menu 5.2: Modbus ON, all RMU systems OFF &mdash; the bridge emulates MODBUS40 (0x20). <span id="rmumsg"></span></p>
+<p><button id="rst" type="button">Reset pump alarm (45171)</button> <span id="rstmsg" class="k"></span></p>
+<div id="otabox" style="display:none"><strong>Custom Firmware Upload (.ota.bin)</strong> <span id="otastate" class="k"></span>
+<p class="row"><input type="file" id="otafile" accept=".bin"> <button id="otago" type="button">Upload firmware</button> <span id="otamsg" class="k"></span></p></div>
+</details>
+<div id="savebar"><strong id="bcount">0 / 50 selected</strong><span id="dirty">Unsaved changes</span><button id="save" class="pri" type="button">Save selection</button><span id="msg" class="k"></span></div>
+<script>
+const $=id=>document.getElementById(id);
+const Q=$('q'),E=$('eo'),L=$('list'),C=$('count'),N=$('note'),M=$('msg'),S=$('save'),
+TF=$('tf'),ADV=$('adv'),W=$('warn'),SB=$('secbanner'),CS=$('ctlstate'),CEW=$('ctlenwrap'),
+CDW=$('ctldiswrap'),CC=$('ctlchk'),CG=$('ctlgo'),CO=$('ctloff'),CM=$('ctlmsg'),
+OB=$('otabox'),OS=$('otastate'),OF=$('otafile'),OG=$('otago'),OM=$('otamsg'),
+BAN=$('mbanner'),
+RN=$('rmumsg'),NM=$('nm'),NMG=$('nmgo'),NMA=$('nmauto'),NMM=$('nmmsg'),
+RST=$('rst'),RSTM=$('rstmsg'),MAINT=$('maint'),BC=$('bcount'),DIRTY=$('dirty'),
+RB=$('refbtn'),RM=$('refmsg'),PD=$('predef'),PO=$('preopt'),
+ST1=$('st1'),ST2=$('st2'),ST3=$('st3'),RNO=$('ronote');
+const TL=['Read-only','Control','Installer','High Risk'];
+const DEFS=[40004,40008,40012,40013,40014,40033,43005,43009,43084,43086,45001,47011,47041,47370,47371,47387,48132];
+const OPT=new Set([47011,47041,47370,47371,47387,48132]);
+const HDRS={'Content-Type':'application/x-www-form-urlencoded','X-HeatWhisper-Request':'1'};
+let regs=[],regMap=new Map(),curMeta=null,savedSnap='',needsRestart=false,qTimer=null;
+function esc(s){return String(s).replace(/[&<>]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;'}[c]));}
+function fmtN(v,f){return f>1?Number((v/f).toFixed(2)):v;}
+function snapSel(){return regs.filter(r=>r.en).map(r=>r.a+(r.tier>0&&r.ro?':r':'')).join(',');}
+function isDirty(){return snapSel()!==savedSnap;}
+function updateSteps(){
+  const j=curMeta||{};
+  const unlocked=!!j.picker_unlocked;
+  const restart=needsRestart||!!j.control_pending_reboot||!!j.reboot_required;
+  ST1.className='step '+(unlocked?'done':'act');
+  ST2.className='step '+(unlocked?(restart?'done':'act'):'');
+  ST3.className='step '+(restart?'act':'');
+}
+function updateBar(){
+  let enN=0;
+  for(const r of regs)if(r.en)enN++;
+  BC.textContent=enN+' / 50 selected';
+  BC.className=enN>50?'over':'';
+  DIRTY.style.display=isDirty()?'inline-block':'none';
+  if(S)S.disabled=!(curMeta&&curMeta.picker_unlocked)||enN>50;
+  return enN;
+}
+function updateWarn(){
+  const w=regs.filter(r=>r.en&&r.tier>0&&!r.ro);
+  const hr=w.filter(r=>r.tier===3),un=w.filter(r=>r.uncl),ad=w.filter(r=>r.tier===2&&!r.uncl);
+  if(!hr.length&&!un.length&&!ad.length){W.style.display='none';W.textContent='';W.className='';return;}
+  W.style.display='block';
+  W.className=(hr.length||un.length)?'hi':'';
+  const p=[];
+  if(hr.length)p.push(hr.length+' High Risk');
+  if(un.length)p.push(un.length+' No-range (unclamped)');
+  if(ad.length)p.push(ad.length+' Installer');
+  W.textContent='Writable risk notice: '+p.join(', ')+' enabled as writable. Misuse can damage the heat pump or heating system. Check "Read-only (sensor)" on any row to monitor safely without write access.';
+}
+function roHtml(r){
+  if(!(r.en&&r.tier>0))return '';
+  const ctrlActive=curMeta&&curMeta.security_mode==='control';
+  const dis=ctrlActive?'':' disabled title="Writable needs control — enable Heat Pump Control first"';
+  return '<label class="ro"><input type="checkbox" class="roc" data-a="'+r.a+'"'+(r.ro?' checked':'')+dis+'> Read-only (sensor)</label>'+(r.uncl&&!r.ro?'<span class="rw-warn">(writable: no catalog range, uses integer bounds)</span>':'');
+}
+function rowHtml(r){
+  const eff=(r.tier===0||r.ro)?'sensor':r.kind;
+  const f=r.f||1;
+  const rng=(r.min!==undefined&&r.max!==undefined)?'<span class="rng">['+fmtN(r.min,f)+'..'+fmtN(r.max,f)+']</span>':'';
+  const bu=r.uncl?' <span class="b bu">No range</span>':'';
+  return '<li data-a="'+r.a+'"><label><input type="checkbox" class="enc" data-a="'+r.a+'"'+(r.en?' checked':'')+'> <strong>'+r.a+'</strong> '+esc(r.t)+' <span class="k">'+esc(r.u)+rng+' <span class="effk">'+eff+'</span></span><span class="b b'+r.tier+'">'+TL[r.tier]+'</span>'+bu+'</label><span class="rowrap">'+roHtml(r)+'</span></li>';
+}
+function render(){
+  const qt=Q.value.trim(),q=qt.toLowerCase(),eo=E.checked,adv=ADV.checked,tf=Number(TF.value);
+  const exact=/^\d{4,5}$/.test(qt);
+  let n=0,hid=0;
+  const rows=[];
+  for(const r of regs){
+    const isAdv=r.tier>=2;
+    const exactAddr=exact&&String(r.a)===qt;
+    if(isAdv&&!adv&&!r.en&&!exactAddr)hid++;
+    if(eo&&!r.en)continue;
+    if(!adv&&isAdv&&!r.en&&!exactAddr)continue;
+    if(tf>=0&&r.tier!==tf)continue;
+    if(q&&!r.t.toLowerCase().includes(q)&&!String(r.a).includes(q))continue;
+    n++;
+    rows.push(rowHtml(r));
+  }
+  L.innerHTML=rows.join('');
+  updateBar();
+  C.textContent=n+'/'+regs.length+' shown'+(!adv&&hid?' ('+hid+' installer/high-risk hidden)':'');
+  updateWarn();
+}
+function fmtList(arr){const m=arr.slice(0,12).map(r=>'  - '+r.a+' '+r.t);if(arr.length>12)m.push('  ...and '+(arr.length-12)+' more');return m.join('\n');}
+function applyStatus(j,preserveEdits){
+  curMeta=j;
+  const keep=preserveEdits&&regs.length&&isDirty();
+  if(!keep){
+    regs=(j.addrs||[]).map(r=>Object.assign({},r,{en:!!r.en,ro:!!r.ro,uncl:!!r.uncl}));
+    regMap=new Map();
+    for(const r of regs)regMap.set(r.a,r);
+    savedSnap=snapSel();
+  }
+  N.textContent=(j.model==null?'Waiting for pump announcement — showing defaults.':'Model: '+j.model+' ('+(j.proto||'nibe')+')')+(j.reboot_required?' — model changed; reboot required. Showing the frozen active model.':'');
+  const sm=(j.security_mode||'unclaimed').toUpperCase(),unlocked=!!j.picker_unlocked;
+  SB.className=unlocked?'':'locked';
+  if(sm==='UNCLAIMED'){SB.textContent='UNCLAIMED — add HeatWhisper in Home Assistant to provision API encryption, then turn ON "Unlock Register Picker" to make changes.';}
+  else if(!unlocked){SB.textContent=sm+' (locked) — turn ON "Unlock Register Picker" in Home Assistant to edit registers, change mode, or enable control (auto-locks after 15 min).';}
+  else{SB.textContent=sm+' (unlocked for configuration) · Bus: '+(j.bus_healthy?'healthy':'stale')+' · Last write: '+(j.write_status||'none');}
+  for(const b of [NMG,NMA,RST,CG,CO]){if(b)b.disabled=!unlocked;}
+  if(j.ota_upload_supported){
+    OB.style.display='block';
+    const otaOpen=!!j.ota_upload_unlocked;
+    if(OG)OG.disabled=!otaOpen;
+    if(OF)OF.disabled=!otaOpen;
+    OS.textContent=otaOpen?'(UNLOCKED for 5 min — one-shot auto-locks after upload)':'(locked — turn ON "Unlock Firmware Upload" in Home Assistant for 5 min)';
+  }else{OB.style.display='none';}
+  if(j.security_mode==='control'||j.control_pending_reboot){
+    CEW.style.display='none';CDW.style.display='block';
+    CS.textContent=j.control_pending_reboot?'(saved — press Restart HeatWhisper in Home Assistant to activate)':'(ACTIVE)';
+  }else{
+    CEW.style.display='block';CDW.style.display='none';
+    CS.textContent=j.security_mode==='claimed'?'(read-only until enabled)':'(unclaimed — add in Home Assistant first)';
+  }
+  if(RNO){const ca=j.security_mode==='control';RNO.style.display=ca?'none':'block';}
+  if(PO)PO.disabled=!(j.security_mode==='control');
+  if(NM){NM.innerHTML=(j.models||[]).map(m=>'<option'+(m.m===(j.model||'F750')?' selected':'')+'>'+esc(m.m)+'</option>').join('');}
+  if(j.reboot_required){BAN.style.display='block';BAN.textContent='Pump model changed after startup. Existing entities and picker rows remain on the frozen active model; reboot to rebuild for the new model.';}
+  else{BAN.style.display='none';BAN.textContent='';}
+  if(j.ota_upload_unlocked||j.reboot_required)MAINT.open=true;
+  RN.textContent=j.modbus40_seen==1||j.modbus40_seen=='1'?'Pump is polling MODBUS40 (0x20) — reads/writes live.':'Pump has not polled 0x20 yet — enable Modbus in 5.2 (keep RMU OFF), then reboot.';
+  updateSteps();
+  if(!keep){render();}else{updateBar();}
+  if(preserveEdits)RM.textContent=keep?'Status refreshed (unsaved edits preserved).':'Status refreshed.';
+}
+function loadStatus(preserveEdits){
+  if(preserveEdits)RM.textContent='Refreshing…';
+  fetch('?format=json').then(r=>r.json()).then(j=>applyStatus(j,preserveEdits)).catch(e=>{if(preserveEdits)RM.textContent='Refresh failed: '+e;});
+}
+L.onchange=e=>{
+  const t=e.target;if(!t||!t.dataset||!t.dataset.a)return;
+  const r=regMap.get(Number(t.dataset.a));if(!r)return;
+  if(t.classList.contains('enc')){
+    const was=r.en;r.en=t.checked;if(!was&&r.en&&r.tier>0)r.ro=!(curMeta&&curMeta.security_mode==='control')||!!r.uncl;
+  }else if(t.classList.contains('roc')){
+    if(t.disabled)return;
+    if(r.tier>0)r.ro=t.checked;
+  }else return;
+  const li=t.closest('li');
+  if(li){
+    if(E.checked&&!r.en){li.remove();}
+    else{
+      const eff=li.querySelector('.effk'),rw=li.querySelector('.rowrap');
+      if(eff)eff.textContent=(r.tier===0||r.ro)?'sensor':r.kind;
+      if(rw)rw.innerHTML=roHtml(r);
+    }
+  }
+  updateBar();updateWarn();
+};
+if(RB)RB.onclick=()=>loadStatus(true);
+if(PD)PD.onclick=()=>{
+  const ds=new Set(DEFS);
+  for(const r of regs){
+    r.en=ds.has(r.a);
+    if(r.en&&r.tier>0)r.ro=true;
+  }
+  render();M.textContent='Applied Defaults preset — click Save selection to persist.';
+};
+if(PO)PO.onclick=()=>{
+  for(const d of DEFS){
+    const r=regMap.get(d);if(!r)continue;
+    const was=r.en;r.en=true;
+    if(OPT.has(d))r.ro=false;
+    else if(d===43005||(!was&&r.tier>0))r.ro=true;
+  }
+  render();M.textContent='Applied Smart Optimizer Essentials preset — click Save selection to persist.';
+};
+if(OG){OG.onclick=()=>{
+  if(!OF||!OF.files||!OF.files.length){OM.textContent='Choose a firmware.ota.bin file first.';return;}
+  const f=OF.files[0];
+  if(/\.factory\.bin$/i.test(f.name)){OM.textContent='Use firmware.ota.bin (not firmware.factory.bin) for OTA upload.';return;}
+  if(!f.size){OM.textContent='File is empty.';return;}
+  if(!confirm('Upload "'+f.name+'" ('+f.size+' bytes) and reboot HeatWhisper?'))return;
+  OG.disabled=true;OF.disabled=true;OM.textContent='Uploading 0%...';
+  const x=new XMLHttpRequest();
+  x.open('POST','/heatwhisper/ota/upload');
+  x.setRequestHeader('Content-Type','application/octet-stream');
+  x.setRequestHeader('X-HeatWhisper-Request','1');
+  x.upload.onprogress=e=>{if(e.lengthComputable)OM.textContent='Uploading '+Math.round(e.loaded*100/e.total)+'%...';};
+  x.onload=()=>{
+    OM.textContent=x.status===200?'Upload complete — HeatWhisper is rebooting...':'Upload failed ('+x.status+'): '+x.responseText;
+    OF.value='';
+    loadStatus(true);
+  };
+  x.onerror=()=>{OM.textContent='Upload failed (connection error). Refresh page.';};
+  x.send(f);
+};}
+if(CG){CG.onclick=()=>{if(!CC.checked){CM.textContent='Tick the confirmation checkbox first.';return;}
+  const j=curMeta||{};
+  fetch('/heatwhisper/control/enable',{method:'POST',headers:HDRS,
+  body:'model='+encodeURIComponent(j.model||'')+'&protocol=0&firmware='+encodeURIComponent(j.fw_version||'')})
+  .then(async r=>{if(r.ok){needsRestart=true;updateSteps();CM.textContent='Control enabled — press "Restart HeatWhisper" in Home Assistant to activate.';loadStatus(true);}
+  else{CM.textContent='Failed: '+await r.text();}})
+  .catch(e=>{CM.textContent='Failed: '+e;});};}
+if(CO){CO.onclick=()=>{fetch('/heatwhisper/control/disable',{method:'POST',headers:{'X-HeatWhisper-Request':'1'},body:''})
+  .then(async r=>{if(r.ok){needsRestart=true;updateSteps();CM.textContent='Control disabled — press "Restart HeatWhisper" in Home Assistant to remove writable entities.';loadStatus(true);}
+  else{CM.textContent='Failed: '+await r.text();}})
+  .catch(e=>{CM.textContent='Failed: '+e;});};}
+function mpost(b,ok,targetEl){
+  const out=targetEl||NMM;
+  fetch('/heatwhisper/registers/mode',{method:'POST',headers:HDRS,body:b})
+  .then(async r=>{if(r.ok){needsRestart=true;updateSteps();out.textContent=ok;}else{out.textContent='Save failed: '+await r.text();}})
+  .catch(e=>{out.textContent='Save failed: '+e;});
+}
+if(NMG)NMG.onclick=()=>mpost('mode=nibe&model='+encodeURIComponent(NM.value),'Saved model. Press Restart HeatWhisper in Home Assistant to apply.',NMM);
+if(NMA)NMA.onclick=()=>mpost('mode=nibe&model=','Reset to autodetect. Press Restart HeatWhisper in Home Assistant to apply.',NMM);
+if(RST)RST.onclick=()=>{fetch('/heatwhisper/reset_alarm',{method:'POST',headers:{'X-HeatWhisper-Request':'1'},body:''}).then(async r=>{RSTM.textContent=r.ok?'Alarm reset queued.':'Failed: '+await r.text();}).catch(e=>{RSTM.textContent='Failed: '+e;});};
+S.onclick=()=>{
+  const sel=regs.filter(r=>r.en);
+  if(sel.length>50){M.textContent='Too many registers selected ('+sel.length+'/50 max).';return;}
+  const wr=sel.filter(r=>r.tier>0&&!r.ro),hr=wr.filter(r=>r.tier===3),un=wr.filter(r=>r.uncl),ad=wr.filter(r=>r.tier===2&&!r.uncl);
+  if(hr.length||un.length||ad.length){
+    const parts=['You are enabling writable registers that can change heat pump settings:'];
+    if(hr.length)parts.push('\nHIGH RISK ('+hr.length+') — misuse can damage equipment, underfloor piping, or disable safety/Legionella/fuse limits:\n'+fmtList(hr));
+    if(un.length)parts.push('\nNO CATALOG RANGE ('+un.length+') — firmware falls back to raw integer type bounds:\n'+fmtList(un));
+    if(ad.length)parts.push('\nINSTALLER / ADVANCED ('+ad.length+') — verify against your pump manual:\n'+fmtList(ad));
+    parts.push('\nTip: tick "Read-only (sensor)" on any row to monitor safely without writes.\n\nProceed and save?');
+    if(!confirm(parts.join('\n')))return;
+  }
+  const a=sel.map(r=>r.a+(r.tier>0&&r.ro?':r':'')).join(',');
+  fetch('/heatwhisper/registers/save',{method:'POST',headers:HDRS,body:'addrs='+encodeURIComponent(a)})
+  .then(async r=>{if(r.ok){savedSnap=a;needsRestart=true;updateBar();updateSteps();M.textContent='Saved. Press Restart HeatWhisper in Home Assistant to apply.';}
+  else{M.textContent='Save failed: '+await r.text();}})
+  .catch(e=>{M.textContent='Save failed: '+e;});
+};
+Q.oninput=()=>{clearTimeout(qTimer);qTimer=setTimeout(render,120);};
+E.onchange=render;
+TF.onchange=()=>{if(Number(TF.value)>=2)ADV.checked=true;render();};
+ADV.onchange=()=>{if(!ADV.checked&&Number(TF.value)>=2)TF.value='-1';render();};
+loadStatus(false);
+</script></body></html>

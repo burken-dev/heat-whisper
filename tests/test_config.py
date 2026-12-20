@@ -5,18 +5,12 @@ import types
 import pytest
 SRC = open(os.path.join(os.path.dirname(__file__), "..", "components", "heatwhisper", "__init__.py")).read()
 
-def test_protocol_keys_present():
-    for key in ('"protocol"', '"model"', '"modbus_address"'):
+def test_nibe_only_keys_present_and_modbus_removed():
+    for key in ('"model"', '"experimental_models"', '"security_profile"', '"extra_poll"'):
         assert key in SRC, key
-
-
-def test_no_rmu_slave_address():
-    assert '"slave_address"' not in SRC
-    assert "set_modbus_address" in SRC
-
-def test_modbus_model_required():
-    assert "modbus" in SRC and "model" in SRC
-    assert "transports" in SRC
+    for gone in ('"protocol"', '"modbus_address"', '"slave_address"', '"transports"',
+                 'set_modbus_address', 'set_protocol_is_modbus'):
+        assert gone not in SRC, gone
 
 def test_base_yaml_logger_configuration():
     base = open(os.path.join(os.path.dirname(__file__), "..", "packages", "base.yaml")).read()

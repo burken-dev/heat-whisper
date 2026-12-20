@@ -7,7 +7,7 @@ import tempfile
 
 import yaml
 
-from tests.test_runtime_catalog import STUBS as BASE_STUBS
+from tests.test_runtime_catalog import COMPONENT_CPP_PATHS, STUBS as BASE_STUBS
 
 REPO = os.path.join(os.path.dirname(__file__), "..")
 COMP = os.path.join(REPO, "components", "heatwhisper")
@@ -209,7 +209,7 @@ class UARTDevice {
 """
 
 COMPONENT_HARNESS = r"""
-#include "heatwhisper.cpp"
+#include "heatwhisper.h"
 #include <cassert>
 #include <cstdio>
 #include <cstring>
@@ -222,28 +222,21 @@ struct TestHW : HeatWhisperComponent {
   using HeatWhisperComponent::grant_;
   using HeatWhisperComponent::grant_present_;
   using HeatWhisperComponent::on_frame_;
-  using HeatWhisperComponent::on_modbus_frame_;
-  using HeatWhisperComponent::pending_;
-  using HeatWhisperComponent::pending_addr_;
-  using HeatWhisperComponent::pending_fc_;
   using HeatWhisperComponent::poll_idx_;
-  using HeatWhisperComponent::poll_one_;
   using HeatWhisperComponent::polled_;
   using HeatWhisperComponent::priority_polls_;
   using HeatWhisperComponent::record_bus_success_;
-  using HeatWhisperComponent::retry_;
   using HeatWhisperComponent::writes_;
 };
 
-static void enable_control(TestHW &hw, bool modbus) {
+static void enable_control(TestHW &hw) {
   stub_millis = 1000;
   stub_tx_bytes.clear();
   hw.set_api_provisioned_for_test(true);
-  hw.set_protocol_is_modbus(modbus);
   assert(hw.activate_model_("F750"));
   hw.grant_ = ControlGrant{};
   hw.grant_.version = kControlGrantVersion;
-  hw.grant_.protocol = modbus ? 1 : 0;
+  hw.grant_.protocol = 0;
   std::strncpy(hw.grant_.confirmed_model, "F750", sizeof(hw.grant_.confirmed_model) - 1);
   hw.grant_present_ = true;
   hw.record_bus_success_();
@@ -259,12 +252,6 @@ static void send_nibe_write(TestHW &hw) {
   assert(stub_tx_bytes.size() == 10);
 }
 
-static void append_crc(std::vector<uint8_t> &frame) {
-  uint16_t crc = HeatWhisperComponent::crc16_modbus(frame.data(), frame.size() - 2);
-  frame[frame.size() - 2] = crc & 0xFF;
-  frame[frame.size() - 1] = crc >> 8;
-}
-
 static void assert_text(const TestHW &hw, const char *expected) {
   assert(std::strcmp(hw.write_status_text(), expected) == 0);
 }
@@ -273,7 +260,7 @@ int main() {
   // NIBE: enqueue, TX, unrelated readback, then matching register readback.
   {
     TestHW hw;
-    enable_control(hw, false);
+    enable_control(hw);
     assert_text(hw, "none");
     assert(hw.last_write_addr() == 0);
     hw.queue_write(47011, 5);
@@ -332,34 +319,10 @@ int main() {
     assert_text(hw, "confirmed");
   }
 
-  // Modbus: ACK is acceptance, not readback confirmation.
-  {
-    TestHW hw;
-    enable_control(hw, true);
-    hw.queue_write(47011, 5);
-    assert_text(hw, "pending");
-    hw.poll_one_();
-    assert(hw.pending_ && hw.pending_fc_ == 6);
-    assert(stub_tx_bytes.size() == 8);
-    assert_text(hw, "sent");
-    std::vector<uint8_t> ack(stub_tx_bytes.begin(), stub_tx_bytes.begin() + 6);
-    ack.resize(8);
-    append_crc(ack);
-    hw.on_modbus_frame_(ack.data(), ack.size());
-    assert(!hw.pending_ && hw.writes_.empty());
-    assert_text(hw, "accepted");
-    hw.on_value(47041, 0.0f);
-    assert_text(hw, "accepted");
-    hw.on_value(47011, 2.0f);  // old/rejected readback does not confirm
-    assert_text(hw, "accepted");
-    hw.on_value(47011, 5.0f);
-    assert_text(hw, "confirmed");
-  }
-
   // One-shot alarm reset (dedupe=false) confirms on readback even if 45171 reads 0.
   {
     TestHW hw;
-    enable_control(hw, false);
+    enable_control(hw);
     assert(hw.request_alarm_reset());
     assert_text(hw, "pending");
     send_nibe_write(hw);
@@ -368,45 +331,11 @@ int main() {
     assert_text(hw, "confirmed");
   }
 
-  // Exceptions remain retryable, then become FAILED when retries are exhausted.
-  {
-    TestHW hw;
-    enable_control(hw, true);
-    hw.queue_write(47011, 5);
-    hw.poll_one_();
-    for (int attempt = 0; attempt < 3; attempt++) {
-      if (attempt != 0) hw.poll_one_();
-      std::vector<uint8_t> exception = {1, 0x86, 2, 0, 0};
-      append_crc(exception);
-      hw.on_modbus_frame_(exception.data(), exception.size());
-      if (attempt < 2) assert_text(hw, "sent");
-    }
-    assert(hw.writes_.empty());
-    assert_text(hw, "failed");
-  }
-
-  // Three unanswered transmissions exhaust the existing retry budget.
-  {
-    TestHW hw;
-    enable_control(hw, true);
-    hw.queue_write(47011, 5);
-    hw.poll_one_();
-    for (int attempt = 0; attempt < 2; attempt++) {
-      stub_millis += 5000;
-      hw.poll_one_();
-      assert_text(hw, "sent");
-    }
-    stub_millis += 5000;
-    hw.poll_one_();
-    assert(hw.writes_.empty());
-    assert_text(hw, "failed");
-  }
-
   // Number/select/switch handlers queue desired values but never publish them;
   // only the pump readback changes the observed entity state.
   {
     TestHW hw;
-    enable_control(hw, false);
+    enable_control(hw);
 
     HeatWhisperNumber number;
     number.set_parent(&hw);
@@ -448,10 +377,10 @@ int main() {
     assert(sw.publish_count == 1 && sw.state);
   }
 
-  // Zero-alloc NIBE 0x69 round-robin over polled_, empty-poll fallback, and post-write priority_reads_.
+  // Zero-alloc NIBE 0x69 round-robin over polled_, empty-poll fallback, and post-write priority_polls_.
   {
     TestHW hw;
-    enable_control(hw, false);
+    enable_control(hw);
     std::vector<uint8_t> poll_slot = {0x5C, 0x00, 0x20, 0x69, 0x00, 0x00};
     poll_slot.back() = nibe::calc_crc_5c(poll_slot.data());
 
@@ -562,7 +491,7 @@ int main() {
 """
 
 
-def _compile_and_run(source, includes, executable_name):
+def _compile_and_run(source, includes, executable_name, link_component=False, extra_flags=()):
     with tempfile.TemporaryDirectory() as td:
         for rel, content in includes.items():
             path = os.path.join(td, rel)
@@ -573,9 +502,10 @@ def _compile_and_run(source, includes, executable_name):
         exe = os.path.join(td, executable_name)
         with open(src, "w") as fh:
             fh.write(source)
+        sources = [src, *(COMPONENT_CPP_PATHS if link_component else ())]
         proc = subprocess.run(
-            ["g++", "-std=c++17", "-Wall", "-Werror", src, "-o", exe,
-             f"-I{td}", f"-I{COMP}"],
+            ["g++", "-std=c++17", "-Wall", "-Werror", *extra_flags, *sources,
+             "-o", exe, f"-I{td}", f"-I{COMP}"],
             capture_output=True, text=True,
         )
         assert proc.returncode == 0, f"compile failed:\n{proc.stderr}"
@@ -585,7 +515,7 @@ def _compile_and_run(source, includes, executable_name):
 
 def test_write_status_state_machine():
     assert os.path.exists(STATUS_H), "components/heatwhisper/write_status.h missing"
-    _compile_and_run(STATUS_HARNESS, {}, "write_status")
+    _compile_and_run(STATUS_HARNESS, {}, "write_status", link_component=False)
 
 
 def test_component_write_lifecycle_and_readback_only_controls():
@@ -595,7 +525,7 @@ def test_component_write_lifecycle_and_readback_only_controls():
     stubs["esphome/components/select/select.h"] = SELECT_STUB
     stubs["esphome/components/switch/switch.h"] = SWITCH_STUB
     stubs["esphome/components/uart/uart.h"] = UART_STUB
-    _compile_and_run(COMPONENT_HARNESS, stubs, "write_status_component")
+    _compile_and_run(COMPONENT_HARNESS, stubs, "write_status_component", link_component=True)
 
 
 def test_ha_write_diagnostics_expose_status_and_register():
@@ -662,8 +592,8 @@ inline Logger *global_logger = &stub_logger_instance;
 }  // namespace esphome
 """
     harness = r"""
-#define USE_LOGGER
-#include "heatwhisper.cpp"
+#include "heatwhisper.h"
+#include "esphome/components/logger/logger.h"
 #include <cassert>
 #include <cstdio>
 
@@ -697,4 +627,5 @@ int main() {
     stubs["esphome/components/select/select.h"] = SELECT_STUB
     stubs["esphome/components/switch/switch.h"] = SWITCH_STUB
     stubs["esphome/components/uart/uart.h"] = UART_STUB
-    _compile_and_run(harness, stubs, "wire_debug_guard")
+    _compile_and_run(harness, stubs, "wire_debug_guard",
+                     link_component=True, extra_flags=("-DUSE_LOGGER",))

@@ -27,7 +27,6 @@ Both profiles keep USB Improv Wi-Fi setup and forbid fallback AP, captive portal
 - Even after `CONTROL` is enabled, defaults remain sensors unless a saved selection explicitly opts them into writable controls.
 - Register `43005` (degree minutes) requires an explicit v2 opt-in; legacy v1 selections are migrated read-only.
 - Saved selections and per-row read-only choices survive OTA; rows absent from the active model are skipped and logged.
-- Picker-based Modbus-RTU mode changes require a known active model and **Unlock Register Picker** ON. Fresh unknown MODBUS40 installs must set `protocol: modbus_rtu` and `model` in YAML and flash.
 
 ## Optional `hardened` YAML profile (advanced)
 
@@ -51,9 +50,9 @@ Upgrade an existing beta device through its current OTA path, or flash via USB:
 
 ## Alarm, stale bus, and model changes
 
-- **Alarm reset:** explicit user action only in **CONTROL + native NIBE (protocol 0)** with a healthy bus. Writes `1` to `45171` without deduplication; never sent automatically at startup, except a one-shot reset after a firmware update when the live alarm reads exactly `251` (Modbus comm loss). (Web `POST /heatwhisper/reset_alarm` also requires **Unlock Register Picker** ON; the HA `Reset Heat Pump Alarm` button works over encrypted API directly.)
-- **Bus freshness:** advances only on a decoded NIBE data frame, valid Modbus read, or validated Modbus write ACK (not poll slots or `0x6D` announcements). After 120s NIBE (30s Modbus), register sensors mark `Unavailable` (`NAN`) and writes are blocked; recovery restores states immediately even if the value is unchanged.
-- **Write status (`HeatWhisper Last Write Status`):** `pending` → `sent` → `accepted` (Modbus ACK) → `confirmed` (matching readback raw value for stateful controls, or readback for one-shot alarm reset) or `failed` (exhausted retries, unauthorized, or 60s confirmation timeout). Controls never publish optimistic state before readback.
+- **Alarm reset:** explicit user action only in **CONTROL** mode with a healthy bus. Writes `1` to `45171` without deduplication; never sent automatically at startup, except a one-shot reset after a firmware update when the live alarm reads exactly `251` (Modbus comm loss). (Web `POST /heatwhisper/reset_alarm` also requires **Unlock Register Picker** ON; the HA `Reset Heat Pump Alarm` button works over encrypted API directly.)
+- **Bus freshness:** advances only on a decoded NIBE data frame (not poll slots or `0x6D` announcements). After 120s without a decoded data frame, register sensors mark `Unavailable` (`NAN`) and writes are blocked; recovery restores states immediately even if the value is unchanged.
+- **Write status (`HeatWhisper Last Write Status`):** `pending` → `sent` → `accepted` (`0x6C` ack) → `confirmed` (matching readback raw value for stateful controls, or readback for one-shot alarm reset) or `failed` (`0x6C` reject, unauthorized, or 60s confirmation timeout). Controls never publish optimistic state before readback.
 - **Model change after entity creation:** immediately sets `model_reboot_required`, revokes the control grant, blocks writes and selection saves (`409`), and keeps frozen active-model metadata until reboot.
 
 ## Threat boundaries & accepted limitations
