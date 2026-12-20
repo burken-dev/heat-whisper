@@ -355,3 +355,37 @@ def test_picker_ui_sync():
     ):
         assert needle in html, f"missing picker.html element/logic: {needle}"
     assert "regs.find(" not in html
+
+
+def test_picker_ui_check_is_zlib_implementation_independent(tmp_path):
+    from scripts.build_picker_ui import check_header, format_header
+
+    html_file = tmp_path / "picker.html"
+    hdr_file = tmp_path / "picker_ui.h"
+    raw = b"<!doctype html><html><body>HeatWhisper test</body></html>" * 10
+    html_file.write_bytes(raw)
+
+    # Simulate another zlib implementation/compression level producing different compressed bytes
+    gz_lvl6 = gzip.compress(raw, compresslevel=6, mtime=0)
+    hdr_file.write_text(format_header(gz_lvl6), encoding="utf-8")
+    ok, err = check_header(str(html_file), str(hdr_file))
+    assert ok, err
+
+    # Modified HTML fails check
+    html_file.write_bytes(raw + b"<!-- changed -->")
+    ok, _ = check_header(str(html_file), str(hdr_file))
+    assert not ok
+
+    # Restore matching HTML, corrupt formatting -> fails check
+    html_file.write_bytes(raw)
+    hdr_file.write_text(format_header(gz_lvl6).replace("HW_PICKER_HTML_GZ_LEN", "OTHER"), encoding="utf-8")
+    ok, _ = check_header(str(html_file), str(hdr_file))
+    assert not ok
+
+    # Corrupt payload or oversized payload -> fails check
+    hdr_file.write_text(format_header(b"\x00\x01\x02\x03"), encoding="utf-8")
+    ok, _ = check_header(str(html_file), str(hdr_file))
+    assert not ok
+    hdr_file.write_text(format_header(gz_lvl6), encoding="utf-8")
+    ok, _ = check_header(str(html_file), str(hdr_file), max_bytes=len(gz_lvl6))
+    assert not ok
