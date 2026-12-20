@@ -204,7 +204,7 @@
       </li>
       <li>
         <strong>Wire the 4 screw terminals to <code>AA3-X4</code>:</strong>
-        Power off the heat pump, unclip the Waveshare case, set the onboard <strong>RS485 <code>120R</code></strong> jumper to <strong>ON</strong> for a single-drop bus, and <strong>unplug USB-C</strong>. Connect the 4 screw terminals (7–36 V powered directly from the pump's 12 V bus; leave CAN H/L unconnected), then power on the pump:
+        Always isolate 230/400 V mains power before opening the heat pump front panel. Unclip the Waveshare case, set the onboard <strong>RS485 <code>120R</code></strong> jumper to <strong>ON</strong> for a single-drop bus, and <strong>unplug USB-C</strong>. Route the 4-wire cable out through the cable grommet and mount the Waveshare case <strong>on the wall outside the metal chassis</strong> for reliable 2.4 GHz Wi-Fi and easy <code>BOOT</code>/USB-C access (leave CAN H/L unconnected), then power on the pump:
         <div class="wiring-grid">
           <figure class="wiring-figure">
             <a class="wiring-img-link" href="./pics/wiring_esp32_s3_f750.png" target="_blank" rel="noopener noreferrer" title="Click to view full size">
@@ -226,16 +226,16 @@
         </div>
       </li>
       <li>
-        <strong>Enable MODBUS 40 on the heat pump (menu <code>5.2</code>):</strong>
-        Hold <strong>Back</strong> for 7 seconds to open the service menu, go to <strong>5.2</strong>, and set <code>Modbus ON</code>. Keep all RMU systems <strong>OFF</strong> — HeatWhisper emulates MODBUS40 (<code>0x20</code>). The bridge autodetects the NIBE model from its announcement and reboots once automatically to expose all 17 model-supported default sensors.
+        <strong>Enable MODBUS 40 on the heat pump (menu <code>5.2</code> / <code>5.2.4</code>):</strong>
+        Hold <strong>Back</strong> for 7 seconds to open the service menu, check menu <code>3.1</code> for controller firmware <code>&gt; 3000</code>, then go to <strong>5.2</strong> (or <strong>5.2.4</strong> on F1345/F1355/SMO 40/VVM) and set <code>Modbus ON</code>. Keep <em>unconnected</em> RMU systems <strong>OFF</strong> (an installed physical NIBE RMU 40 room display at <code>0x19</code> can stay active alongside HeatWhisper at <code>0x20</code>). The bridge autodetects the NIBE model from its announcement and reboots once automatically to expose all 17 model-supported default sensors.
       </li>
       <li>
         <strong>Add to Home Assistant:</strong>
-        Go to <strong>Settings → Devices &amp; Services → ESPHome</strong> and click <b>Add</b> within 15 minutes of boot (power-cycle if the window expired). Home Assistant automatically provisions a unique 32-byte Noise API encryption key and locks the device to your Home Assistant instance.
+        Go to <strong>Settings → Devices &amp; Services → ESPHome</strong> and click <b>Add</b> within 15 minutes of boot (power-cycle or hold <code>BOOT</code> on ESP32/ESP32-S3 for 10s if needed). Home Assistant automatically provisions a unique 32-byte Noise API encryption key and locks the device to your Home Assistant instance.
       </li>
       <li>
         <strong>Pick registers or enable control (optional):</strong>
-        Turn ON <strong>Unlock Register Picker</strong> in Home Assistant (auto-locks after 15 minutes), open <code>http://&lt;node&gt;/heatwhisper/registers</code>, enable control or select up to 50 registers, save, and press <strong>Restart HeatWhisper</strong> in Home Assistant.
+        Turn ON <strong>Unlock Register Picker</strong> in Home Assistant (auto-locks after 15 minutes), open <code>http://&lt;node&gt;/heatwhisper/registers</code>, click <strong>Enable Control + Smart Optimizer Preset (1 restart)</strong> (or pick up to 50 custom registers manually), and press <strong>Restart HeatWhisper</strong> in Home Assistant.
       </li>
     </ol>
   </section>

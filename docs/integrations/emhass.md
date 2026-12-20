@@ -7,11 +7,10 @@ This guide pins the entity contract for driving a NIBE heat pump with [EMHASS](h
 ## Setup Order (Option A Universal Flow)
 
 1. Browser-flash the universal image → configure Wi-Fi via **Improv over USB**.
-2. Wire to the NIBE RS485 bus with **MODBUS 40 ON** in pump menu **5.2** (first known `0x6D` announcement auto-reboots once).
-3. Click **Add** in Home Assistant within 15 minutes of boot (`CLAIMED` mode, Noise encryption provisioned).
-4. Turn ON **Unlock Register Picker** in HA, enable `CONTROL` at `http://<node>/heatwhisper/registers`, and press **Restart HeatWhisper**.
-5. Unlock the picker again, uncheck **Read-only (sensor)** on the exact EMHASS targets you automate (`47011`, `47041`, `47370`, `47371`, `47387`, or `48132`), click **Save**, and press **Restart HeatWhisper**.
-6. Configure EMHASS automation templates around those entities.
+2. Isolate mains power, wire RS485 + 12V to the NIBE bus (wall-mount outside the metal chassis for strong Wi-Fi), enable **MODBUS 40 ON** in pump menu **5.2** (or **5.2.4** on `F1345`/`F1355`/`SMO 40`/`VVM`, controller firmware `> 3000`; unconnected RMU systems OFF), and power up (first known `0x6D` announcement auto-reboots once).
+3. Click **Add** in Home Assistant within 15 minutes of boot (`CLAIMED` mode, Noise encryption provisioned; hold `BOOT` on ESP32/ESP32-S3 for 10s to reset pairing if needed).
+4. Turn ON **Unlock Register Picker** in HA, open `http://<node>/heatwhisper/registers`, tick confirmation and click **Enable Control + Smart Optimizer Preset (1 restart)** (atomically marks `47011`, `47041`, `47370`, `47371`, `47387`, `48132` writable and keeps `43005` read-only in 1 reboot — or configure registers manually), and press **Restart HeatWhisper**.
+5. Configure EMHASS automation templates around those entities.
 
 ## Pinned Entity Contract
 
@@ -35,7 +34,7 @@ Writable entities (`number.*`, `select.*`, `switch.heatwhisper_allow_*`, `switch
 
 - **NIBE Smart Control conflicts:** Disable NIBE built-in Smart Price Adaption before letting EMHASS schedule heating/hot-water modes.
 - **Stale `Unavailable` handling:** Guard EMHASS HA automations with `HeatWhisper Bus Healthy` (`is_state('binary_sensor.heatwhisper_bus_healthy', 'on')`) and check sensor states are not `unavailable`.
-- **EEPROM-friendly intervals:** Publish EMHASS decisions on hourly / 30–60 min slots rather than sub-minute loops. Identical values are deduplicated in firmware.
+- **EEPROM-friendly intervals:** Publish EMHASS decisions on hourly / 30–60 min slots rather than sub-minute loops. Identical values are deduplicated and per-register writes enforce a **60-second cooldown** in firmware.
 
 ## Manual Verification Log
 

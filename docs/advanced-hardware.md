@@ -1,28 +1,29 @@
-# Advanced Hardware, DIY Builds & Experimental Modbus-RTU
+# Advanced Hardware, DIY Builds & Experimental `SMO40`
 
-Most users should use the recommended **Waveshare ESP32-S3-RS485-CAN** board and default NIBE F/VVM autodetection documented in the [README](../README.md). This guide covers alternative boards, manual YAML security hardening, opt-in MQTT, and experimental Modbus-RTU / non-NIBE models.
+Most users should use the recommended **Waveshare ESP32-S3-RS485-CAN** board and default NIBE F/VVM autodetection documented in the [README](../README.md). This guide covers alternative boards, physical `BOOT`-button reset, manual YAML security hardening, opt-in MQTT, and the experimental `SMO40` controller map.
 
 ---
 
-## Alternative Boards: DIY ESP32 & Raspberry Pi Pico W
+## Alternative Boards: DIY ESP32 & Raspberry Pi Pico W *(Community / DIY Best-Effort)*
 
 All three board configurations share `name: heat-whisper` and `friendly_name: HeatWhisper`, so Home Assistant entity IDs and `heat-whisper.local` are identical across boards.
 
-| Board | YAML config | MCU | UART TX | UART RX | Direction / Notes | Flashing |
+| Board | Support tier | YAML config | MCU | UART TX / RX | Notes | Flashing |
 |---|---|---|---|---|---|---|
-| Waveshare ESP32-S3-RS485-CAN *(recommended)* | `heatwhisper_esp32_s3_rs485.yaml` | `esp32-s3-devkitc-1` | `GPIO17` | `GPIO18` | Onboard transceiver (`flow_control_pin: GPIO21` in `packages/esp32_s3_rs485.yaml`), 7–36 V input | Web flasher or `esphome run` |
-| DIY ESP32 | `heatwhisper_esp32.yaml` | `esp32dev` | `GPIO17` | `GPIO16` | External RS485 transceiver + 12 V buck converter | Web flasher or `esphome run` |
-| Raspberry Pi Pico W | `heatwhisper_pico_w.yaml` | `rpipicow` | `GPIO4` | `GPIO5` | External RS485 transceiver + 12 V buck converter | `heatwhisper_pico_w.uf2` via `BOOTSEL` |
+| Waveshare ESP32-S3-RS485-CAN | **Recommended (Primary)** | `heatwhisper_esp32_s3_rs485.yaml` | `esp32-s3-devkitc-1` | `GPIO17` / `GPIO18` | Onboard transceiver (`flow_control_pin: GPIO21` in `packages/esp32_s3_rs485.yaml`), 7–36 V input, 10s `GPIO0` BOOT reset | Web flasher or `esphome run` |
+| DIY ESP32 | Supported DIY | `heatwhisper_esp32.yaml` | `esp32dev` | `GPIO17` / `GPIO16` | External RS485 transceiver + 12 V buck converter, 10s `GPIO0` BOOT reset | Web flasher or `esphome run` |
+| Raspberry Pi Pico W | **Community / DIY Best-Effort** | `heatwhisper_pico_w.yaml` | `rpipicow` | `GPIO4` / `GPIO5` | External RS485 transceiver + 12 V buck converter (no WebSerial, no `GPIO0` reset) | `heatwhisper_pico_w.uf2` via `BOOTSEL` |
 
 ### Wiring & Power Notes (DIY ESP32 & Pico W)
 
 - Wire the pump RS485 `A` / `B` terminals → external RS485-to-TTL transceiver → MCU UART pins (`9600 8N1`).
 - Power the external RS485 transceiver at `3.3 V` or `5 V` according to your transceiver module's specification.
 - NIBE `AA3-X4` pin 12 outputs **+12 V**, which will damage a bare ESP32 or Pico W board. Always insert a **12 V → 5 V / 3.3 V buck converter** between the heat pump's 12 V bus and your DIY MCU board.
+- **Physical `BOOT` reset (ESP32 / ESP32-S3 only):** Both `packages/esp32_s3_rs485.yaml` and `packages/esp32_base.yaml` wire `GPIO0` (internal pull-up, 10s hold) to `factory_reset_pairing()`, revoking `ControlGrant`, clearing dynamic Noise PSK (`universal`), and rebooting into a fresh 15-minute pairing window. Note that holding `GPIO0` LOW at power-on enters ROM bootloader mode, so only hold after boot.
 
-### Flashing Raspberry Pi Pico W (`.uf2`)
+### Flashing Raspberry Pi Pico W (`.uf2` — Community / DIY Best-Effort)
 
-ESP Web Tools supports ESP32 / ESP32-S3 only (RP2040 is not supported in browser WebSerial flashing), and `heatwhisper_pico_w.yaml` omits `packages/ota_update.yaml` so Pico W remains manual `.uf2`:
+ESP Web Tools supports ESP32 / ESP32-S3 only (RP2040 is not supported in browser WebSerial flashing), `heatwhisper_pico_w.yaml` omits `packages/ota_update.yaml` so Pico W remains manual `.uf2`, and Pico W has no `GPIO0` BOOT recovery button:
 
 1. Download `heatwhisper_pico_w.uf2` from the latest [GitHub Release](https://github.com/burken-dev/heat-whisper/releases).
 2. Hold the **BOOTSEL** button, plug the Pico W into your computer via USB, and drop `heatwhisper_pico_w.uf2` onto the USB mass-storage drive.

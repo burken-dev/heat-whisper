@@ -14,12 +14,12 @@ Both profiles keep USB Improv Wi-Fi setup and forbid fallback AP, captive portal
 
 1. **Browser-flash one universal image** (ESP Web Tools for ESP32/S3, or UF2 for Pico W) and configure Wi-Fi with Improv over USB. No `secrets.yaml` or ESPHome CLI is required.
 2. **Mount in the heat pump.** While no model is pinned, HeatWhisper immediately exposes 10 conservative read-only fallback sensors (`HW_FALLBACK_META`). When the pump sends its `0x6D` announcement for a compiled NIBE model, HeatWhisper persists the model to NVS and performs a one-time automatic `safe_reboot()` (after 2s) so all up to 17 model-supported default sensors appear without manual intervention.
-3. **Add in Home Assistant within 15 minutes of boot** (`provisioning: timeout: 15min`). Home Assistant generates a unique 32-byte Noise encryption key and stores it on the ESP (`CLAIMED` mode). If the 15-minute window expires before pairing, power-cycle the device to reopen it.
+3. **Add in Home Assistant within 15 minutes of boot** (`provisioning: timeout: 15min`). Home Assistant generates a unique 32-byte Noise encryption key and stores it on the ESP (`CLAIMED` mode). If the 15-minute window expires before pairing, power-cycle the device (or hold `BOOT` on ESP32/ESP32-S3 for 10s) to reopen it.
 4. **Configure registers or enable control from HA + the picker UI:**
    - Turn ON **Unlock Register Picker** (`switch.heatwhisper_unlock_register_picker`) in Home Assistant (auto-locks after 15 minutes).
    - Open `http://<node>/heatwhisper/registers` (no password needed during the 15-minute HA-authorized unlock window).
-   - To allow pump writes, check the confirmation box in **Heat Pump Control** and click **Enable Heat Pump Control**, then press **Restart HeatWhisper** in Home Assistant.
-   - Select up to 50 registers, uncheck **Read-only (sensor)** on the specific controls you want writable, save, and press **Restart HeatWhisper**.
+   - **1-restart optimizer shortcut:** check the confirmation box in **Heat Pump Control**, click **Enable Control + Smart Optimizer Preset (1 restart)**, and press **Restart HeatWhisper** in Home Assistant (`CONTROL` starts directly with `{47011, 47041, 47370, 47371, 47387, 48132}` writable and `43005` read-only).
+   - **Manual path:** click **Enable Heat Pump Control (keep all read-only)**, restart HeatWhisper, unlock the picker again, select up to 50 registers, uncheck **Read-only (sensor)** on the specific controls you want writable, save, and press **Restart HeatWhisper**.
 
 ## Conservative entity defaults
 
@@ -66,9 +66,9 @@ Upgrade an existing beta device through its current OTA path, or flash via USB:
 
 | Problem | Recovery |
 |---|---|
-| Lost Home Assistant pairing / wiped HA without backup | Connect USB and reflash with ESP Web Tools ("Erase device") or `esphome run` to clear NVS + the stored Noise PSK, then re-add in HA within 15 min of boot. |
-| Pairing window (`15min`) expired before adding in HA | Power-cycle HeatWhisper (or press boot/reset) to reopen the 15-minute provisioning window. |
-| Picker locked and HA unavailable | Connect USB and reflash/erase, or regain HA access to turn ON **Unlock Register Picker**. |
+| Lost Home Assistant pairing / wiped HA without backup | On ESP32 / ESP32-S3, hold the physical **`BOOT` button (`GPIO0`) for 10 seconds** after boot (revokes `ControlGrant`, clears the dynamic Noise PSK on `universal`, and reboots into a fresh 15-min pairing window) — or connect USB and reflash/erase. |
+| Pairing window (`15min`) expired before adding in HA | Power-cycle HeatWhisper (or hold `BOOT` on ESP32/ESP32-S3 for 10s / reset) to reopen the 15-minute provisioning window. |
+| Picker locked and HA unavailable | Hold physical `BOOT` (`GPIO0`) for 10s on ESP32/ESP32-S3 to reset pairing, connect USB and reflash/erase, or regain HA access to turn ON **Unlock Register Picker**. |
 | Lost Wi-Fi credentials | Use USB Improv serial provisioning. There is no fallback AP or captive portal. |
-| Suspected compromise | Connect USB, erase & flash known-good firmware (clears Noise PSK and control grant), rotate Wi-Fi credentials if needed, and re-pair in Home Assistant. |
+| Suspected compromise | Connect USB, erase & flash known-good firmware (clears Noise PSK and control grant; `GPIO0` 10s hold also clears runtime pairing in `universal`), rotate Wi-Fi credentials if needed, and re-pair in Home Assistant. |
 | Pico W recovery/update | Hold BOOTSEL and copy the known-good `.uf2` over USB. |

@@ -63,7 +63,7 @@ details summary{cursor:pointer;font-weight:600;padding:.2em 0}
 </div>
 <details id="maint" class="card"><summary>Device &amp; Maintenance</summary>
 <p class="row">Pump model: <select id="nm"></select> <button id="nmgo" type="button">Set model</button> <button id="nmauto" type="button">Autodetect</button> <span id="nmmsg" class="k"></span></p>
-<p class="k">Pump menu 5.2: Modbus ON, all RMU systems OFF &mdash; the bridge emulates MODBUS40 (0x20). <span id="rmumsg"></span></p>
+<p class="k">Pump menu 5.2 (5.2.4 on F1345/F1355/SMO 40/VVM; fw &gt;3000): Modbus ON, unconnected RMU OFF (physical RMU 40 can remain active alongside 0x20). <span id="rmumsg"></span></p>
 <p><button id="rst" type="button">Reset pump alarm (45171)</button> <span id="rstmsg" class="k"></span></p>
 <div id="otabox" style="display:none"><strong>Custom Firmware Upload (.ota.bin)</strong> <span id="otastate" class="k"></span>
 <p class="row"><input type="file" id="otafile" accept=".bin"> <button id="otago" type="button">Upload firmware</button> <span id="otamsg" class="k"></span></p></div>
@@ -189,7 +189,7 @@ function applyStatus(j,preserveEdits){
   if(j.reboot_required){BAN.style.display='block';BAN.textContent='Pump model changed after startup. Existing entities and picker rows remain on the frozen active model; reboot to rebuild for the new model.';}
   else{BAN.style.display='none';BAN.textContent='';}
   if(j.ota_upload_unlocked||j.reboot_required)MAINT.open=true;
-  RN.textContent=j.modbus40_seen==1||j.modbus40_seen=='1'?'Pump is polling MODBUS40 (0x20) — reads/writes live.':'Pump has not polled 0x20 yet — enable Modbus in 5.2 (keep RMU OFF), then reboot.';
+  RN.textContent=j.modbus40_seen==1||j.modbus40_seen=='1'?'Pump is polling MODBUS40 (0x20) — reads/writes live.':'Pump has not polled 0x20 yet — enable Modbus in 5.2/5.2.4 (unconnected RMU OFF), then reboot.';
   updateSteps();
   if(!keep){render();}else{updateBar();}
   if(preserveEdits)RM.textContent=keep?'Status refreshed (unsaved edits preserved).':'Status refreshed.';
