@@ -960,6 +960,61 @@ int main() {
                                 {"Host", "heat-whisper.local"}}) == 200);
   }
 
+  // 14. Atomic 1-reboot "Enable Control + Smart Optimizer Preset" (preset=optimizer)
+  {
+    reset_all();
+    TestHW hw;
+    hw.set_api_provisioned_for_test(true);
+    hw.set_picker_unlocked(true);
+    hw.set_model("F750");
+    hw.setup();
+    TestPicker picker(&hw);
+
+    // Unknown preset fails closed with 400 and persists nothing.
+    assert(picker.post("/heatwhisper/control/enable",
+                       {{"model", "F750"}, {"protocol", "0"}, {"firmware", HW_FW_VERSION},
+                        {"preset", "bogus"}}) == 400);
+    assert(!stored_grant_valid());
+    assert(!hw.control_pending_reboot());
+
+    // Atomic preset=optimizer saves both ControlGrant(pending_reboot=1) and v2 selection,
+    // staying CLAIMED (writes blocked) until reboot.
+    assert(picker.post("/heatwhisper/control/enable",
+                       {{"model", "F750"}, {"protocol", "0"}, {"firmware", HW_FW_VERSION},
+                        {"preset", "optimizer"}}) == 200);
+    assert(hw.security_mode() == SecurityMode::CLAIMED);
+    assert(hw.control_pending_reboot());
+    assert(!hw.register_write_allowed(47011));
+
+    // One simulated reboot boots directly into CONTROL with writable optimizer entities
+    // and keeps Degree Minutes (43005) read-only as a sensor.
+    App.sensors.clear(); App.numbers.clear(); App.switches.clear(); App.selects.clear(); App.buttons.clear();
+    TestHW rebooted;
+    rebooted.set_api_provisioned_for_test(true);
+    rebooted.set_model("F750");
+    rebooted.setup();
+    assert(rebooted.security_mode() == SecurityMode::CONTROL);
+    assert(!rebooted.control_pending_reboot());
+    assert(std::find(App.numbers.begin(), App.numbers.end(), "Heat Offset S1") != App.numbers.end());
+    assert(std::find(App.selects.begin(), App.selects.end(), "Hot Water Comfort Mode") != App.selects.end());
+    assert(std::find(App.selects.begin(), App.selects.end(), "Temporary Lux") != App.selects.end());
+    assert(std::find(App.switches.begin(), App.switches.end(), "Allow Additive Heating") != App.switches.end());
+    assert(std::find(App.switches.begin(), App.switches.end(), "Allow Heating") != App.switches.end());
+    assert(std::find(App.switches.begin(), App.switches.end(), "Hot Water Production") != App.switches.end());
+    assert(std::find(App.sensors.begin(), App.sensors.end(), "Degree Minutes") != App.sensors.end());
+    assert(std::find(App.numbers.begin(), App.numbers.end(), "Degree Minutes") == App.numbers.end());
+
+    // 15. Physical 10s BOOT-button factory_reset_pairing() revokes grant, de-provisions & reboots
+    int syncs_before = stub_preferences.sync_count;
+    int reboots_before = App.reboot_count;
+    rebooted.factory_reset_pairing();
+    assert(!stored_grant_valid());
+    assert(!rebooted.api_provisioned());
+    assert(rebooted.security_mode() == SecurityMode::UNCLAIMED);
+    assert(stub_preferences.sync_count > syncs_before);
+    assert(App.reboot_count == reboots_before + 1);
+  }
+
   printf("control grant harness ok\n");
   return 0;
 }
@@ -1314,3 +1369,95 @@ int main() {
         proc = subprocess.run([exe], capture_output=True, text=True, timeout=15)
         assert proc.returncode == 0, f"harness failed:\n{proc.stdout}\n{proc.stderr}"
         assert "multithreaded picker harness ok" in proc.stdout
+
+
+def test_factory_reset_pairing_clears_api_noise_psk():
+    api_server_stub = r"""
+#pragma once
+namespace esphome {
+namespace api {
+struct NoiseContext {
+  bool psk_present{true};
+  bool has_psk() const { return psk_present; }
+};
+class APIServer {
+ public:
+  NoiseContext ctx;
+  int clear_calls{0};
+  bool last_make_active{true};
+  NoiseContext &get_noise_ctx() { return ctx; }
+  bool clear_noise_psk(bool make_active = true) {
+    clear_calls++;
+    last_make_active = make_active;
+    ctx.psk_present = false;
+    return true;
+  }
+};
+inline APIServer stub_api_server;
+inline APIServer *global_api_server = &stub_api_server;
+}  // namespace api
+}  // namespace esphome
+"""
+    harness = r"""
+#include "heatwhisper.h"
+#include "picker.h"
+#include "esphome/components/api/api_server.h"
+#include <cassert>
+#include <cstdio>
+#include <cstring>
+
+using namespace esphome;
+using namespace esphome::heatwhisper;
+
+int main() {
+  stub_pref_store().clear();
+  api::stub_api_server.ctx.psk_present = true;
+  api::stub_api_server.clear_calls = 0;
+  api::stub_api_server.last_make_active = true;
+  App.reboot_count = 0;
+
+  ControlGrant g{};
+  g.version = kControlGrantVersion;
+  g.protocol = 0;
+  std::strncpy(g.confirmed_model, "F750", sizeof(g.confirmed_model) - 1);
+  global_preferences->make_preference<ControlGrant>(HW_GRANT_TYPE, true).save(&g);
+
+  HeatWhisperComponent hw;
+  hw.set_model("F750");
+  hw.setup();
+  assert(hw.api_provisioned());
+  assert(hw.security_mode() == SecurityMode::CONTROL);
+
+  int syncs_before = stub_preferences.sync_count;
+  hw.factory_reset_pairing();
+
+  assert(api::stub_api_server.clear_calls == 1);
+  assert(api::stub_api_server.last_make_active == false);
+  assert(!hw.api_provisioned());
+  assert(hw.security_mode() == SecurityMode::UNCLAIMED);
+  assert(stub_preferences.sync_count > syncs_before);
+  assert(App.reboot_count == 1);
+  printf("factory reset pairing noise psk harness ok\n");
+  return 0;
+}
+"""
+    stubs = dict(STUBS)
+    stubs["esphome/components/api/api_server.h"] = api_server_stub
+    with tempfile.TemporaryDirectory() as td:
+        for rel, content in stubs.items():
+            path = os.path.join(td, rel)
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, "w") as fh:
+                fh.write(content)
+        src = os.path.join(td, "noise_reset.cpp")
+        exe = os.path.join(td, "noise_reset")
+        with open(src, "w") as fh:
+            fh.write(harness)
+        proc = subprocess.run(
+            ["g++", "-std=c++17", "-Wall", "-Werror", "-DUSE_NETWORK", "-DUSE_API_NOISE",
+             src, *COMPONENT_CPP_PATHS, "-o", exe, f"-I{td}", f"-I{COMP}"],
+            capture_output=True, text=True)
+        assert proc.returncode == 0, f"compile failed:\n{proc.stderr}"
+        proc = subprocess.run([exe], capture_output=True, text=True)
+        assert proc.returncode == 0, f"harness failed:\n{proc.stdout}\n{proc.stderr}"
+        assert "factory reset pairing noise psk harness ok" in proc.stdout

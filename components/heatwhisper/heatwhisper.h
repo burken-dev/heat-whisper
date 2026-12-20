@@ -178,6 +178,7 @@ struct PickerCommand {
   std::string model;
   uint8_t protocol{0};
   std::string firmware;
+  std::string preset;
   bool done{false};
   int http_status{500};
   std::string http_body;
@@ -334,7 +335,7 @@ class HeatWhisperComponent : public esphome::Component,
   bool api_provisioned() const;
   void set_api_provisioned_for_test(bool provisioned) { api_provisioned_override_ = provisioned ? 1 : 0; }
   SecurityMode security_mode() const;
-  const char *security_mode_text() const;
+  const char *security_mode_text() const { return security_mode_to_text_(security_mode()); }
   bool control_enabled() const { return security_mode() == SecurityMode::CONTROL; }
   bool control_pending_reboot() const {
 #ifdef HW_USE_THREAD_DISPATCH
@@ -342,8 +343,10 @@ class HeatWhisperComponent : public esphome::Component,
 #endif
     return grant_present_ && grant_.pending_reboot != 0;
   }
-  bool enable_control(const std::string &model, uint8_t protocol, const std::string &firmware_confirmation);
-  bool disable_control();
+  bool enable_control(const std::string &model, uint8_t protocol,
+                      const std::string &firmware_confirmation, const std::string &preset = "");
+  bool disable_control() { revoke_control_grant(); return true; }
+  void factory_reset_pairing();
   bool picker_unlocked() const {
     if (!api_provisioned()) return false;
 #ifdef HW_USE_THREAD_DISPATCH
@@ -383,15 +386,31 @@ class HeatWhisperComponent : public esphome::Component,
   void loop() override;
  protected:
   static const HwMeta *meta_for_model_(const HwModel *am, uint16_t addr);
-  void sync_preferences_() const;
+  void sync_preferences_() const {
+    if (global_preferences != nullptr) global_preferences->sync();
+  }
   void drain_writes_failed_locked_();
   bool tick_ota_upload_(uint32_t now_ms);
   void refresh_saved_selection_();
-  void capture_loop_thread_();
-  bool is_loop_thread_() const;
+  void capture_loop_thread_() {
+#ifdef USE_ESP32
+    loop_task_ = xTaskGetCurrentTaskHandle();
+#elif defined(HW_TEST_THREADS)
+    loop_thread_id_ = std::this_thread::get_id();
+#endif
+  }
+  bool is_loop_thread_() const {
+#ifdef USE_ESP32
+    return loop_task_ == nullptr || xTaskGetCurrentTaskHandle() == loop_task_;
+#elif defined(HW_TEST_THREADS)
+    return loop_thread_id_ == std::thread::id{} || std::this_thread::get_id() == loop_thread_id_;
+#else
+    return true;
+#endif
+  }
   void process_pending_picker_command_();
   void execute_picker_command_(PickerCommand *cmd);
-  SecurityMode compute_security_mode_no_nvs_locked_(bool provisioned) const;
+  SecurityMode compute_security_mode_no_nvs_locked_(bool provisioned, bool *out_invalidate = nullptr) const;
   bool activate_model_(const std::string &model);
   void load_grant_();
   void apply_runtime_mode_();

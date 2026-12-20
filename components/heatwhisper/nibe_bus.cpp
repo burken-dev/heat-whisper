@@ -101,15 +101,16 @@ void HeatWhisperComponent::on_frame_(const uint8_t *f, uint8_t n) {
       HW_STATE_LOCK();
       modbus40_seen_ = true;
     }
-    if (!writes_.empty()) {
-      auto w = writes_.front();
+    WriteRequest w{};
+    uint32_t now = millis();
+    if (writes_.pop_ready(now, &w)) {
       if (!register_write_allowed(w.addr)) {
+        if (w.dedupe) writes_.clear_cooldown(w.addr);
         {
           HW_STATE_LOCK();
           write_status_.begin(w.addr, w.raw, w.dedupe);
           write_status_.failed();
         }
-        writes_.pop_failed();
         publish_write_diagnostics_();
         ESP_LOGW("heatwhisper", "Dropping unauthorized write addr %u before NIBE transmission", w.addr);
         send_ack_();
@@ -119,14 +120,13 @@ void HeatWhisperComponent::on_frame_(const uint8_t *f, uint8_t n) {
         HW_STATE_LOCK();
         write_status_.begin(w.addr, w.raw, w.dedupe);
       }
-      writes_.pop_sent();
       uint8_t o[10];
       nibe::encode_write(w.addr, w.raw, o);
       tx_(o, 10);
       push_priority_poll_(w.addr);
       {
         HW_STATE_LOCK();
-        write_status_.sent(millis(), kWriteConfirmTimeoutMs);
+        write_status_.sent(now, kWriteConfirmTimeoutMs);
       }
       publish_write_diagnostics_();
     } else send_ack_();
@@ -191,6 +191,7 @@ void HeatWhisperComponent::on_frame_(const uint8_t *f, uint8_t n) {
         }
       }
       if (f[5] == 0) {
+        writes_.clear_cooldown(waddr);
         ESP_LOGW("heatwhisper", "Pump rejected 0x6B write (0x6C status=0x00) for addr %u",
                  (unsigned) waddr);
       }

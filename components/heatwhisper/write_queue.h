@@ -26,6 +26,53 @@ enum class QueueResult : uint8_t {
 class WriteQueue {
  public:
   static constexpr size_t kMaxPending = 4;
+  static constexpr uint32_t kMinWriteIntervalMs = 60000;
+
+  bool is_cooling_down(uint16_t addr, uint32_t now_ms) const {
+    for (const auto &kv : last_tx_ms_) {
+      if (kv.first == addr) {
+        return static_cast<uint32_t>(now_ms - kv.second) < kMinWriteIntervalMs;
+      }
+    }
+    return false;
+  }
+
+  void mark_transmitted(uint16_t addr, uint32_t now_ms) {
+    for (auto &kv : last_tx_ms_) {
+      if (kv.first == addr) {
+        kv.second = now_ms;
+        return;
+      }
+    }
+    last_tx_ms_.push_back({addr, now_ms});
+  }
+
+  void clear_cooldown(uint16_t addr) {
+    for (size_t i = 0; i < last_tx_ms_.size(); i++) {
+      if (last_tx_ms_[i].first == addr) {
+        last_tx_ms_.erase(last_tx_ms_.begin() + (ptrdiff_t) i);
+        return;
+      }
+    }
+  }
+
+  bool pop_ready(uint32_t now_ms, WriteRequest *out) {
+    for (size_t i = last_tx_ms_.size(); i > 0; i--) {
+      if (static_cast<uint32_t>(now_ms - last_tx_ms_[i - 1].second) >= kMinWriteIntervalMs) {
+        last_tx_ms_.erase(last_tx_ms_.begin() + (ptrdiff_t) (i - 1));
+      }
+    }
+    for (size_t i = 0; i < pending_.size(); i++) {
+      if (!pending_[i].dedupe || !is_cooling_down(pending_[i].addr, now_ms)) {
+        if (out != nullptr) *out = pending_[i];
+        WriteRequest popped = pending_[i];
+        pending_.erase(pending_.begin() + (ptrdiff_t) i);
+        if (popped.dedupe) mark_transmitted(popped.addr, now_ms);
+        return true;
+      }
+    }
+    return false;
+  }
 
   void record_known(uint16_t addr, int32_t raw) {
     for (auto &kv : last_raw_) {
@@ -99,6 +146,7 @@ class WriteQueue {
  private:
   std::deque<WriteRequest> pending_;
   std::vector<std::pair<uint16_t, int32_t>> last_raw_;
+  std::vector<std::pair<uint16_t, uint32_t>> last_tx_ms_;
 };
 }  // namespace heatwhisper
 }  // namespace esphome

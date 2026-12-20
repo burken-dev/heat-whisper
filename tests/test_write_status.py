@@ -278,6 +278,8 @@ int main() {
     assert_text(hw, "confirmed");
 
     // Unconfirmed NIBE write times out to FAILED after kWriteConfirmTimeoutMs.
+    stub_millis += WriteQueue::kMinWriteIntervalMs;
+    hw.record_bus_success_();
     hw.queue_write(47011, 6);
     send_nibe_write(hw);
     assert_text(hw, "sent");
@@ -289,7 +291,9 @@ int main() {
     assert_text(hw, "failed");
 
     // NIBE 0x6C write response: 0x01 transitions SENT -> ACCEPTED, 0x00 transitions SENT -> FAILED
-    // and leaves last_raw_ unchanged so the same value can be retried cleanly.
+    // and clears cooldown / leaves last_raw_ unchanged so the same value can be retried cleanly.
+    stub_millis += WriteQueue::kMinWriteIntervalMs;
+    hw.record_bus_success_();
     hw.queue_write(47011, 7);
     send_nibe_write(hw);
     assert_text(hw, "sent");
@@ -302,6 +306,8 @@ int main() {
     hw.on_value(47011, 7.0f);
     assert_text(hw, "confirmed");
 
+    stub_millis += WriteQueue::kMinWriteIntervalMs;
+    hw.record_bus_success_();
     hw.queue_write(47011, 8);
     send_nibe_write(hw);
     assert_text(hw, "sent");
@@ -483,6 +489,46 @@ int main() {
     hw.loop();
     assert(reg_sen.publish_count == 3);
     assert(status_sen.publish_count == 7 && status_sen.state == "failed");
+  }
+
+  // Per-register 60s EEPROM write cooldown holds back rapid repeated writes on 0x6B
+  // while letting an independent register proceed, then transmits settled value once cooled down.
+  {
+    TestHW hw;
+    enable_control(hw);
+    std::vector<uint8_t> slot = {0x5C, 0x00, 0x20, 0x6B, 0x00, 0x00};
+    slot.back() = nibe::calc_crc_5c(slot.data());
+
+    hw.queue_write(47011, 5);
+    send_nibe_write(hw);
+    hw.on_value(47011, 5.0f);
+
+    stub_millis += 5000;
+    hw.queue_write(47011, 6);
+    hw.queue_write(47011, 7);
+    stub_tx_bytes.clear();
+    hw.on_frame_(slot.data(), (uint8_t) slot.size());
+    assert((stub_tx_bytes == std::vector<uint8_t>{0x06}));  // 47011 cooling down -> ACK only
+    assert(hw.writes_.size() == 1 && hw.writes_.front().raw == 7);
+
+    // Different register 48132 is independent and transmits immediately.
+    hw.queue_write(48132, 2);
+    stub_tx_bytes.clear();
+    hw.on_frame_(slot.data(), (uint8_t) slot.size());
+    uint8_t exp_48132[10];
+    nibe::encode_write(48132, 2, exp_48132);
+    assert(stub_tx_bytes == std::vector<uint8_t>(exp_48132, exp_48132 + 10));
+    assert(hw.writes_.size() == 1 && hw.writes_.front().addr == 47011);
+
+    // Once 60s elapses from 47011 transmission (1000 + 60000), settled value 7 transmits.
+    stub_millis = 1000 + WriteQueue::kMinWriteIntervalMs;
+    hw.record_bus_success_();
+    stub_tx_bytes.clear();
+    hw.on_frame_(slot.data(), (uint8_t) slot.size());
+    uint8_t exp_47011[10];
+    nibe::encode_write(47011, 7, exp_47011);
+    assert(stub_tx_bytes == std::vector<uint8_t>(exp_47011, exp_47011 + 10));
+    assert(hw.writes_.empty());
   }
 
   printf("write status component harness ok\n");

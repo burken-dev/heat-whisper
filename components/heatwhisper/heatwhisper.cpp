@@ -14,9 +14,6 @@
 #include <limits>
 namespace esphome {
 namespace heatwhisper {
-void HeatWhisperComponent::sync_preferences_() const {
-  if (global_preferences != nullptr) global_preferences->sync();
-}
 // Active-model selection: known names pin that model's sorted array; anything
 // else (unknown/empty) falls back to read-only HW_FALLBACK_META.
 bool HeatWhisperComponent::activate_model_(const std::string &model) {
@@ -153,9 +150,6 @@ const char *HeatWhisperComponent::security_mode_to_text_(SecurityMode m) {
   }
   return "unclaimed";
 }
-const char *HeatWhisperComponent::security_mode_text() const {
-  return security_mode_to_text_(security_mode());
-}
 
 void HeatWhisperComponent::set_picker_unlocked(bool unlocked) {
   if (unlocked && !api_provisioned()) {
@@ -240,16 +234,38 @@ void HeatWhisperComponent::revoke_control_grant() {
   publish_write_diagnostics_();
 }
 
-SecurityMode HeatWhisperComponent::compute_security_mode_no_nvs_locked_(bool provisioned) const {
-  if (!provisioned) return SecurityMode::UNCLAIMED;
-  if (!grant_present_) return SecurityMode::CLAIMED;
-  if (!grant_valid(&grant_)) return SecurityMode::CLAIMED;
+void HeatWhisperComponent::factory_reset_pairing() {
+  ESP_LOGW("heatwhisper",
+           "Physical BOOT button held 10s: revoking control grant, clearing API Noise PSK, and rebooting into 15-min pairing window");
+  revoke_control_grant();
+#if defined(USE_API_NOISE) && !defined(USE_API_NOISE_PSK_FROM_YAML)
+  if (esphome::api::global_api_server != nullptr) {
+    esphome::api::global_api_server->clear_noise_psk(false);
+  }
+#endif
+  if (api_provisioned_override_ >= 0) api_provisioned_override_ = 0;
+  sync_preferences_();
+  App.safe_reboot();
+}
+
+SecurityMode HeatWhisperComponent::compute_security_mode_no_nvs_locked_(
+    bool provisioned, bool *out_invalidate) const {
+  auto fail = [out_invalidate](SecurityMode mode, bool inv) {
+    if (out_invalidate != nullptr) *out_invalidate = inv;
+    return mode;
+  };
+  if (!provisioned) return fail(SecurityMode::UNCLAIMED, grant_present_);
+  if (!grant_present_) return fail(SecurityMode::CLAIMED, false);
+  if (!grant_valid(&grant_)) return fail(SecurityMode::CLAIMED, true);
   bool protocol_matches = grant_.protocol == 0u;
-  if (!protocol_matches) return SecurityMode::CLAIMED;
-  if (active_model_ == nullptr) return SecurityMode::CLAIMED;
+  if (!protocol_matches) return fail(SecurityMode::CLAIMED, true);
+  if (active_model_ == nullptr) {
+    // Autodetect may not have announced yet after OTA; stay read-only without destroying the grant.
+    return fail(SecurityMode::CLAIMED, false);
+  }
   bool model_matches = strcmp(active_model_->name, grant_.confirmed_model) == 0;
-  if (!model_matches) return SecurityMode::CLAIMED;
-  return effective_mode(true, &grant_, model_matches, protocol_matches);
+  if (!model_matches) return fail(SecurityMode::CLAIMED, true);
+  return fail(effective_mode(true, &grant_, model_matches, protocol_matches), false);
 }
 
 SecurityMode HeatWhisperComponent::security_mode() const {
@@ -258,42 +274,18 @@ SecurityMode HeatWhisperComponent::security_mode() const {
   SecurityMode result = SecurityMode::CLAIMED;
   {
     HW_STATE_LOCK();
-    if (!provisioned) {
-      should_invalidate = grant_present_;
-      result = SecurityMode::UNCLAIMED;
-    } else if (!grant_present_) {
-      result = SecurityMode::CLAIMED;
-    } else if (!grant_valid(&grant_)) {
-      should_invalidate = true;
-      result = SecurityMode::CLAIMED;
-    } else {
-      bool protocol_matches = grant_.protocol == 0u;
-      if (!protocol_matches) {
-        should_invalidate = true;
-        result = SecurityMode::CLAIMED;
-      } else if (active_model_ == nullptr) {
-        // Autodetect may not have announced yet after OTA. Stay read-only without
-        // destroying a grant that the forthcoming announcement can still confirm.
-        result = SecurityMode::CLAIMED;
-      } else {
-        bool model_matches = strcmp(active_model_->name, grant_.confirmed_model) == 0;
-        if (!model_matches) {
-          should_invalidate = true;
-          result = SecurityMode::CLAIMED;
-        } else {
-          result = effective_mode(true, &grant_, model_matches, protocol_matches);
-        }
-      }
-    }
+    result = compute_security_mode_no_nvs_locked_(provisioned, &should_invalidate);
   }
   if (should_invalidate) invalidate_control_grant();
   return result;
 }
 
 bool HeatWhisperComponent::enable_control(const std::string &model, uint8_t protocol,
-                                          const std::string &firmware_confirmation) {
+                                          const std::string &firmware_confirmation,
+                                          const std::string &preset) {
   if (!api_provisioned()) return false;
   if (firmware_confirmation != HW_FW_VERSION) return false;
+  if (!preset.empty() && preset != "optimizer") return false;
   bool reboot_req = false, known = false;
   const HwModel *am = nullptr;
   {
@@ -307,6 +299,33 @@ bool HeatWhisperComponent::enable_control(const std::string &model, uint8_t prot
   if (model.size() >= sizeof(grant_.confirmed_model)) return false;
   if (protocol != 0u) return false;
 
+  HeatWhisperSelection opt_sel{};
+  bool apply_optimizer = (preset == "optimizer");
+  if (apply_optimizer) {
+    static constexpr uint16_t kOptimizerWritable[] = {47011, 47041, 47370, 47371, 47387, 48132};
+    opt_sel.version = 2;
+    uint64_t ro_mask = 0;
+    uint16_t lim = std::min(HW_DEFAULTS_N, HW_MAX_SELECTION);
+    for (uint16_t i = 0; i < lim; i++) {
+      uint16_t addr = HW_DEFAULTS[i];
+      const HwMeta *meta = meta_for_model_(am, addr);
+      if (meta == nullptr) continue;
+      bool opt_rw = false;
+      for (uint16_t w : kOptimizerWritable) {
+        if (addr == w) { opt_rw = true; break; }
+      }
+      if (!opt_rw || safety::effective_tier(addr, meta->rw) == HW_TIER_RO) {
+        if (safety::effective_tier(addr, meta->rw) != HW_TIER_RO) {
+          ro_mask |= (uint64_t{1} << opt_sel.count);
+        }
+      }
+      opt_sel.addrs[opt_sel.count++] = addr;
+    }
+    opt_sel.set_ro_mask(ro_mask);
+    ESPPreferenceObject sel_pref = global_preferences->make_preference<HeatWhisperSelection>(HW_SEL_V2_TYPE, true);
+    if (!sel_pref.save(&opt_sel)) return false;
+  }
+
   ControlGrant next{};
   next.version = kControlGrantVersion;
   next.protocol = 0;
@@ -319,14 +338,13 @@ bool HeatWhisperComponent::enable_control(const std::string &model, uint8_t prot
     HW_STATE_LOCK();
     grant_ = next;
     grant_present_ = true;
+    if (apply_optimizer) {
+      saved_sel_ = opt_sel;
+      has_saved_sel_ = true;
+    }
     drain_writes_failed_locked_();
   }
   publish_write_diagnostics_();
-  return true;
-}
-
-bool HeatWhisperComponent::disable_control() {
-  revoke_control_grant();
   return true;
 }
 
@@ -525,22 +543,6 @@ void HeatWhisperComponent::create_entities() {
     App.register_button(reset, title, fnv1_hash_object_id(title, strlen(title)),
                         (uint32_t) ENTITY_CATEGORY_CONFIG << ENTITY_FIELD_ENTITY_CATEGORY_SHIFT);
   }
-}
-void HeatWhisperComponent::capture_loop_thread_() {
-#ifdef USE_ESP32
-  loop_task_ = xTaskGetCurrentTaskHandle();
-#elif defined(HW_TEST_THREADS)
-  loop_thread_id_ = std::this_thread::get_id();
-#endif
-}
-bool HeatWhisperComponent::is_loop_thread_() const {
-#ifdef USE_ESP32
-  return loop_task_ == nullptr || xTaskGetCurrentTaskHandle() == loop_task_;
-#elif defined(HW_TEST_THREADS)
-  return loop_thread_id_ == std::thread::id{} || std::this_thread::get_id() == loop_thread_id_;
-#else
-  return true;
-#endif
 }
 void HeatWhisperComponent::setup() {
   capture_loop_thread_();

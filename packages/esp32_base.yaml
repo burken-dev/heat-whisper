@@ -11,3 +11,18 @@ uart:
   parity: NONE
   stop_bits: 1
   rx_buffer_size: 1024
+
+binary_sensor:
+  - platform: gpio
+    id: heatwhisper_boot_recovery
+    internal: true
+    pin:
+      number: GPIO0
+      mode:
+        input: true
+        pullup: true
+      inverted: true
+    filters:
+      - delayed_on: 10s
+    on_press:
+      - lambda: 'id(heatwhisper_bridge).factory_reset_pairing();'

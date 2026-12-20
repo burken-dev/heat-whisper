@@ -304,7 +304,11 @@ int main() {
   hw.loop();
   assert(std::strcmp(hw.write_status_text(), "confirmed") == 0);
 
-  // A 0x6C reject (0x00) immediately marks status "failed".
+  // A 0x6C reject (0x00) immediately marks status "failed" (advance past 60s cooldown first).
+  stub_millis += WriteQueue::kMinWriteIntervalMs;
+  stub_rx_bytes = make_5c_frame(0x68, {0xA3, 0xB7, 0x05, 0x00});
+  stub_tx_bytes.clear();
+  hw.loop();
   hw.queue_write(47011, 7);
   stub_rx_bytes = make_5c_frame(0x6B, {});
   stub_tx_bytes.clear();

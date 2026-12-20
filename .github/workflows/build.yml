@@ -98,6 +98,7 @@ jobs:
       - run: |
           mkdir -p "$DEST/pics"
           cp index.html "$DEST"/
+          cp -r web/esp-web-tools "$DEST/"
           cp docs/pics/wiring_esp32_s3_f750.png "$DEST/pics/"
           cp fw/firmware.factory.bin "$DEST"/heatwhisper_esp32.factory.bin
           cp fw/firmware.ota.bin "$DEST"/heatwhisper_esp32.ota.bin
@@ -124,6 +125,7 @@ jobs:
               cp /tmp/other/heatwhisper_* "$OTHER"/
               python3 scripts/stamp_manifest.py manifest.json "$OTHER/manifest.json" "${COUNTER#v}" "$OTHER_BASE" "$OTHER"
               cp index.html "$OTHER"/
+              cp -r web/esp-web-tools "$OTHER/"
               cp docs/pics/wiring_esp32_s3_f750.png "$OTHER/pics/"
             fi
           fi

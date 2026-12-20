@@ -4,6 +4,7 @@ on:
     branches: [main]
     paths:
       - index.html
+      - web/**
       - docs/pics/**
       - .github/workflows/pages-refresh.yml
   workflow_dispatch:
@@ -32,6 +33,7 @@ jobs:
             mkdir -p "$dest/pics"
             cp "$tmp"/heatwhisper_* "$dest"/
             cp index.html "$dest"/
+            cp -r web/esp-web-tools "$dest/"
             cp docs/pics/wiring_esp32_s3_f750.png "$dest/pics/"
             python3 scripts/stamp_manifest.py manifest.json "$dest/manifest.json" "${tag#v}" "$base" "$dest"
           }

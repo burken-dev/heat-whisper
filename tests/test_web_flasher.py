@@ -1,4 +1,5 @@
 # tests/test_web_flasher.py — Milestone 1 onboarding docs, web flasher UI, and GitHub Pages assets.
+import hashlib
 import os
 import re
 
@@ -11,14 +12,40 @@ def _read(rel):
 
 def test_index_html_pins_esp_web_tools_and_removes_stale_placeholders():
     html = _read("index.html")
-    assert re.search(
-        r"https://unpkg\.com/esp-web-tools@10\.\d+\.\d+/dist/web/install-button\.js\?module",
-        html,
-    )
+    assert "unpkg.com" not in html
+    assert '<script type="module" src="./esp-web-tools/install-button.js"></script>' in html
     assert "esp-web-tools@10/" not in html
     assert "<user>" not in html
     assert "&lt;user&gt;" not in html
     assert "reference-only in P0" not in html
+
+
+def test_self_hosted_esp_web_tools_bundle_is_complete_and_deployed():
+    ewt_dir = os.path.join(REPO, "web", "esp-web-tools")
+    btn = os.path.join(ewt_dir, "install-button.js")
+    assert os.path.exists(btn)
+    assert os.path.exists(os.path.join(ewt_dir, "LICENSE"))
+    assert _read("web/esp-web-tools/VERSION").strip() == "10.5.2"
+    assert hashlib.sha256(open(btn, "rb").read()).hexdigest() == (
+        "6838875cf08da30226350e4a09c47613f08dc35173b5347231ab92b0b406f0e3"
+    )
+
+    js_files = {f for f in os.listdir(ewt_dir) if f.endswith(".js")}
+    assert len(js_files) == 24
+    for fname in sorted(js_files):
+        txt = open(os.path.join(ewt_dir, fname), encoding="utf-8").read()
+        for bad in ("unpkg.com", "jsdelivr", "cdnjs"):
+            assert bad not in txt
+        for m in re.finditer(r"""(?:from\s*|import\s*\(\s*)["']([^"']+)["']""", txt):
+            spec = m.group(1)
+            assert spec.startswith("./"), f"external/bare import in {fname}: {spec}"
+            assert spec[2:] in js_files, f"missing relative chunk in {fname}: {spec}"
+
+    yml = _read(".github/workflows/build.yml")
+    assert 'cp -r web/esp-web-tools "$DEST/"' in yml
+    assert 'cp -r web/esp-web-tools "$OTHER/"' in yml
+    refresh = _read(".github/workflows/pages-refresh.yml")
+    assert 'cp -r web/esp-web-tools "$dest/"' in refresh
 
 
 def test_index_html_has_channel_switcher_manifest_and_webserial_notice():
@@ -113,6 +140,7 @@ def test_pages_refresh_workflow_rebuilds_both_channels_on_flasher_updates():
     assert "workflow_dispatch" in triggers
     assert triggers["push"]["branches"] == ["main"]
     assert "index.html" in triggers["push"]["paths"]
+    assert "web/**" in triggers["push"]["paths"]
     assert "docs/pics/**" in triggers["push"]["paths"]
 
     jobs = data["jobs"]

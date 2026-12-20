@@ -118,8 +118,13 @@ void HeatWhisperComponent::execute_picker_command_(PickerCommand *cmd) {
       cmd->http_body = "unknown model: control enable locked";
       return;
     }
+    if (!cmd->preset.empty() && cmd->preset != "optimizer") {
+      cmd->http_status = 400;
+      cmd->http_body = "unknown preset (expected empty or 'optimizer')";
+      return;
+    }
     if (cmd->model.empty() || cmd->firmware.empty() || cmd->protocol != 0 ||
-        !enable_control(cmd->model, cmd->protocol, cmd->firmware)) {
+        !enable_control(cmd->model, cmd->protocol, cmd->firmware, cmd->preset)) {
       cmd->http_status = 400;
       cmd->http_body = "model, protocol=0, and exact firmware confirmation required";
       return;
@@ -568,6 +573,11 @@ void HeatWhisperPickerHandler::handle_control_enable_(AsyncWebServerRequest *req
   std::string model = request_arg_(request, "model");
   std::string protocol = request_arg_(request, "protocol");
   std::string firmware = request_arg_(request, "firmware");
+  std::string preset = request_arg_(request, "preset");
+  if (!preset.empty() && preset != "optimizer") {
+    request->send(400, "text/plain", "unknown preset (expected empty or 'optimizer')");
+    return;
+  }
   uint8_t selected_protocol = protocol == "0" ? 0 : protocol == "1" ? 1 : 2;
   if (model.empty() || firmware.empty() || selected_protocol != 0) {
     request->send(400, "text/plain",
@@ -579,6 +589,7 @@ void HeatWhisperPickerHandler::handle_control_enable_(AsyncWebServerRequest *req
   cmd->model = std::move(model);
   cmd->protocol = selected_protocol;
   cmd->firmware = std::move(firmware);
+  cmd->preset = std::move(preset);
   this->dispatch_cmd_(request, std::move(cmd));
 }
 void HeatWhisperPickerHandler::handle_control_disable_(AsyncWebServerRequest *request) {

@@ -343,3 +343,24 @@ def test_schema_reserves_picker_httpd_clients(monkeypatch):
 def test_esp_boards_configure_1024_byte_uart_rx_buffer(universal_configs):
     for board in ESP_BOARDS:
         assert universal_configs[board]["uart"][0]["rx_buffer_size"] == 1024
+
+
+def test_esp_boards_include_boot_button_pairing_recovery(universal_configs, hardened_configs):
+    for resolved in (universal_configs, hardened_configs):
+        for board in ESP_BOARDS:
+            boot = next(
+                (b for b in resolved[board].get("binary_sensor", [])
+                 if b.get("id") == "heatwhisper_boot_recovery"),
+                None,
+            )
+            assert boot is not None, f"{board} missing heatwhisper_boot_recovery"
+            assert boot["platform"] == "gpio"
+            assert boot["internal"] is True
+            assert boot["pin"]["number"] in (0, "GPIO0")
+            assert boot["pin"]["inverted"] is True
+            assert any(f.get("delayed_on") in ("10s", 10000) for f in boot.get("filters", []))
+        pico_boots = [
+            b for b in resolved["heatwhisper_pico_w.yaml"].get("binary_sensor", [])
+            if b.get("id") == "heatwhisper_boot_recovery"
+        ]
+        assert pico_boots == []

@@ -145,6 +145,55 @@ int main() {
     assert(q.front().addr == 47371);
   }
 
+  // 11. Per-register 60s EEPROM write cooldown & independent register scheduling
+  {
+    WriteQueue q;
+    static_assert(WriteQueue::kMinWriteIntervalMs == 60000, "cooldown must be 60s");
+    q.record_known(47011, 1);
+    assert(q.enqueue(47011, 2) == QueueResult::ENQUEUED);
+    WriteRequest w{};
+    assert(q.pop_ready(10000, &w) && w.addr == 47011 && w.raw == 2);
+    assert(q.empty());
+    assert(q.is_cooling_down(47011, 69999));
+    assert(!q.is_cooling_down(47011, 70000));
+
+    // Rapid oscillation within 60s cools down and coalesces in RAM without hitting EEPROM.
+    assert(q.enqueue(47011, 0) == QueueResult::ENQUEUED);
+    assert(q.enqueue(47011, 3) == QueueResult::COALESCED);
+    assert(!q.pop_ready(25000, &w));
+    assert(!q.pop_ready(69999, &w));
+    assert(q.size() == 1 && q.front().raw == 3);
+
+    // Independent register 48132 is NOT blocked by 47011 cooldown.
+    assert(q.enqueue(48132, 2) == QueueResult::ENQUEUED);
+    assert(q.pop_ready(25000, &w) && w.addr == 48132 && w.raw == 2);
+    assert(q.size() == 1 && q.front().addr == 47011);
+
+    // Non-deduped 45171 alarm reset bypasses cooldown immediately.
+    assert(q.enqueue(45171, 1, false) == QueueResult::ENQUEUED);
+    assert(q.pop_ready(25000, &w) && w.addr == 45171 && !w.dedupe);
+
+    // Once 60s elapses, settled 47011 value pops ready.
+    assert(q.pop_ready(70000, &w) && w.addr == 47011 && w.raw == 3);
+    assert(q.empty());
+
+    // Reverting to known state during cooldown cancels cleanly.
+    q.record_known(47011, 3);
+    assert(q.enqueue(47011, 5) == QueueResult::ENQUEUED);
+    assert(!q.pop_ready(75000, &w));
+    assert(q.enqueue(47011, 3) == QueueResult::CANCELLED);
+    assert(q.empty());
+
+    // Explicit clear_cooldown (used on 0x6C reject) unblocks immediate retry,
+    // and uint32_t rollover preserves exact 60s interval.
+    q.clear_cooldown(47011);
+    assert(!q.is_cooling_down(47011, 75000));
+    assert(q.enqueue(47011, 4) == QueueResult::ENQUEUED);
+    assert(q.pop_ready(0xFFFFFF00u, &w) && w.addr == 47011);
+    assert(q.is_cooling_down(47011, 0xFFFFFF00u + 59999u));
+    assert(!q.is_cooling_down(47011, 0xFFFFFF00u + 60000u));
+  }
+
   printf("write_queue harness ok\n");
   return 0;
 }
@@ -192,7 +241,8 @@ def test_heatwhisper_wires_write_queue():
                      .split("void HeatWhisperComponent::record_bus_success_")[0]
     assert "writes_.record_known(" in on_val
     # TX paths use pop_sent on success and pop_failed on retry exhaustion
-    assert "writes_.pop_sent()" in all_cpp
+    # TX paths use pop_ready on normal TX and pop_failed on retry/revoke drain
+    assert "writes_.pop_ready(" in all_cpp
     assert "writes_.pop_failed()" in all_cpp
     assert "writes_.pop()" not in all_cpp
     # The web reset path bypasses dedupe; static factory/adopted YAML has no reset button.

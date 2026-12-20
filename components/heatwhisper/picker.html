@@ -45,8 +45,9 @@ details summary{cursor:pointer;font-weight:600;padding:.2em 0}
 <div id="secbanner"></div>
 <div id="mbanner"></div>
 <div id="ctlbox" class="card"><strong>Heat Pump Control</strong> <span id="ctlstate" class="k"></span>
-<p id="ctlenwrap"><label><input type="checkbox" id="ctlchk"> I confirm the active model/protocol above and want to enable writable pump controls</label>
-<button id="ctlgo" type="button">Enable Heat Pump Control</button></p>
+<p id="ctlenwrap"><label><input type="checkbox" id="ctlchk"> I confirm the active model/protocol above and want to enable writable pump controls</label><br>
+<button id="ctlopt" class="pri" type="button">Enable Control + Smart Optimizer Preset (1 restart)</button>
+<button id="ctlgo" type="button">Enable Heat Pump Control (keep all read-only)</button></p>
 <p id="ctldiswrap" style="display:none"><button id="ctloff" type="button">Disable Pump Control</button></p>
 <div id="ctlmsg" class="k"></div></div>
 <div class="card">
@@ -72,7 +73,7 @@ details summary{cursor:pointer;font-weight:600;padding:.2em 0}
 const $=id=>document.getElementById(id);
 const Q=$('q'),E=$('eo'),L=$('list'),C=$('count'),N=$('note'),M=$('msg'),S=$('save'),
 TF=$('tf'),ADV=$('adv'),W=$('warn'),SB=$('secbanner'),CS=$('ctlstate'),CEW=$('ctlenwrap'),
-CDW=$('ctldiswrap'),CC=$('ctlchk'),CG=$('ctlgo'),CO=$('ctloff'),CM=$('ctlmsg'),
+CDW=$('ctldiswrap'),CC=$('ctlchk'),CG=$('ctlgo'),CGO=$('ctlopt'),CO=$('ctloff'),CM=$('ctlmsg'),
 OB=$('otabox'),OS=$('otastate'),OF=$('otafile'),OG=$('otago'),OM=$('otamsg'),
 BAN=$('mbanner'),
 RN=$('rmumsg'),NM=$('nm'),NMG=$('nmgo'),NMA=$('nmauto'),NMM=$('nmmsg'),
@@ -167,7 +168,7 @@ function applyStatus(j,preserveEdits){
   if(sm==='UNCLAIMED'){SB.textContent='UNCLAIMED — add HeatWhisper in Home Assistant to provision API encryption, then turn ON "Unlock Register Picker" to make changes.';}
   else if(!unlocked){SB.textContent=sm+' (locked) — turn ON "Unlock Register Picker" in Home Assistant to edit registers, change mode, or enable control (auto-locks after 15 min).';}
   else{SB.textContent=sm+' (unlocked for configuration) · Bus: '+(j.bus_healthy?'healthy':'stale')+' · Last write: '+(j.write_status||'none');}
-  for(const b of [NMG,NMA,RST,CG,CO]){if(b)b.disabled=!unlocked;}
+  for(const b of [NMG,NMA,RST,CG,CGO,CO]){if(b)b.disabled=!unlocked;}
   if(j.ota_upload_supported){
     OB.style.display='block';
     const otaOpen=!!j.ota_upload_unlocked;
@@ -255,13 +256,18 @@ if(OG){OG.onclick=()=>{
   x.onerror=()=>{OM.textContent='Upload failed (connection error). Refresh page.';};
   x.send(f);
 };}
-if(CG){CG.onclick=()=>{if(!CC.checked){CM.textContent='Tick the confirmation checkbox first.';return;}
+function postEnableControl(preset){
+  if(!CC.checked){CM.textContent='Tick the confirmation checkbox first.';return;}
   const j=curMeta||{};
-  fetch('/heatwhisper/control/enable',{method:'POST',headers:HDRS,
-  body:'model='+encodeURIComponent(j.model||'')+'&protocol=0&firmware='+encodeURIComponent(j.fw_version||'')})
-  .then(async r=>{if(r.ok){needsRestart=true;updateSteps();CM.textContent='Control enabled — press "Restart HeatWhisper" in Home Assistant to activate.';loadStatus(true);}
+  let body='model='+encodeURIComponent(j.model||'')+'&protocol=0&firmware='+encodeURIComponent(j.fw_version||'');
+  if(preset)body+='&preset='+encodeURIComponent(preset);
+  fetch('/heatwhisper/control/enable',{method:'POST',headers:HDRS,body:body})
+  .then(async r=>{if(r.ok){needsRestart=true;updateSteps();CM.textContent=(preset==='optimizer'?'Control + Smart Optimizer Preset saved':'Control enabled')+' — press "Restart HeatWhisper" in Home Assistant to activate.';loadStatus(true);}
   else{CM.textContent='Failed: '+await r.text();}})
-  .catch(e=>{CM.textContent='Failed: '+e;});};}
+  .catch(e=>{CM.textContent='Failed: '+e;});
+}
+if(CGO)CGO.onclick=()=>postEnableControl('optimizer');
+if(CG)CG.onclick=()=>postEnableControl('');
 if(CO){CO.onclick=()=>{fetch('/heatwhisper/control/disable',{method:'POST',headers:{'X-HeatWhisper-Request':'1'},body:''})
   .then(async r=>{if(r.ok){needsRestart=true;updateSteps();CM.textContent='Control disabled — press "Restart HeatWhisper" in Home Assistant to remove writable entities.';loadStatus(true);}
   else{CM.textContent='Failed: '+await r.text();}})

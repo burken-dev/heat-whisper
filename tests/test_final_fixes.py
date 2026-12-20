@@ -129,6 +129,6 @@ def test_alarm_reset_endpoint_delegates_to_policy():
 
 def test_alarm_reset_button_is_runtime_control_only():
     create = CPP.split("void HeatWhisperComponent::create_entities()")[1] \
-                .split("void HeatWhisperComponent::capture_loop_thread_")[0]
+                .split("void HeatWhisperComponent::setup()")[0]
     assert "control_enabled()" in create
     assert "App.register_button" in create
