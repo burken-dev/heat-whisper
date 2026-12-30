@@ -1209,7 +1209,7 @@ def test_component_wires_control_authorization():
     assert "SecurityProfile security_profile_{SecurityProfile::UNIVERSAL}" in hdr
     assert "kPickerUnlockTimeoutMs = 900000" in hdr
 
-    queue = hdr.split("void queue_write")[1].split("void add_sensor")[0]
+    queue = hdr.split("QueueResult queue_write")[1].split("void add_sensor")[0]
     assert "register_write_allowed(addr)" in queue
     assert queue.index("register_write_allowed(addr)") < queue.index("writes_.enqueue(")
 

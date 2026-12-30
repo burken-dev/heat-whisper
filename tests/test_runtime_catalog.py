@@ -12,7 +12,7 @@ COMP = os.path.join(REPO, "components", "heatwhisper")
 HDR = os.path.join(COMP, "heatwhisper.h")
 CPP = os.path.join(COMP, "heatwhisper.cpp")
 PICKER_CPP = os.path.join(COMP, "picker_handler.cpp")
-COMPONENT_CPPS = ("heatwhisper.cpp", "nibe_bus.cpp", "picker_handler.cpp", "ota_upload.cpp")
+COMPONENT_CPPS = ("heatwhisper.cpp", "safeguard.cpp", "nibe_bus.cpp", "picker_handler.cpp", "ota_upload.cpp")
 COMPONENT_CPP_PATHS = [os.path.join(COMP, name) for name in COMPONENT_CPPS]
 
 # Minimal ESPHome stubs: just enough surface to compile heatwhisper.cpp on the
@@ -826,7 +826,7 @@ def test_no_delayed_entity_registration_path():
 
 
 def test_queue_write_gates_on_reboot_required():
-    body = _read(HDR).split("void queue_write")[1].split("void add_sensor")[0]
+    body = _read(HDR).split("QueueResult queue_write")[1].split("void add_sensor")[0]
     assert "model_reboot_required_" in body
 
 

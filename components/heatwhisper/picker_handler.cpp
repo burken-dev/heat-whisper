@@ -32,6 +32,39 @@ void HeatWhisperComponent::snapshot_for_picker(PickerSnapshot *out) const {
   out->ota_upload_unlocked = ota_sup && ota_unlk && provisioned;
   out->has_saved_sel = has_saved_sel_;
   if (has_saved_sel_) out->saved_sel = saved_sel_;
+  // Safeguard snapshot: persisted config joined with active runtime state.
+  out->safeguard_count = 0;
+  uint16_t n = saved_safeguards_.count;
+  if (n > kMaxSelectionSlots) n = kMaxSelectionSlots;
+  for (uint16_t i = 0; i < n && out->safeguard_count < kMaxSelectionSlots; i++) {
+    PickerSafeguardSnapshot &s = out->safeguards[out->safeguard_count++];
+    const SafeguardStoredEntry &e = saved_safeguards_.entries[i];
+    s.addr = e.addr;
+    s.fallback_raw = e.fallback_raw;
+    s.timeout_sec = e.timeout_sec;
+    const SafeguardRuntime *rt = nullptr;
+    for (const auto &r : safeguards_) {
+      if (r.addr == e.addr) {
+        rt = &r;
+        break;
+      }
+    }
+    if (rt != nullptr) {
+      s.active = true;
+      s.phase = rt->timer.phase();
+      s.remaining_sec = rt->timer.remaining_seconds(now_ms);
+      s.latched = rt->timer.latched();
+      s.reset_available = rt->timer.latched() && rt->timer.has_observation() &&
+                          rt->timer.observed_raw() == rt->fallback_raw;
+    } else {
+      s.active = false;
+      s.phase = e.latched ? SafeguardPhase::LATCHED : SafeguardPhase::UNINITIALIZED;
+      s.latched = e.latched != 0;
+      s.reset_available = false;
+    }
+    s.restore = RestorePhase::IDLE;
+    s.persist_failed = safeguard_persist_failed_;
+  }
 }
 static bool require_picker_cmd_access_(const HeatWhisperComponent *self, PickerCommand *cmd, bool check_claimed) {
   if (check_claimed && !self->api_provisioned()) {

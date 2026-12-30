@@ -116,6 +116,21 @@ void HeatWhisperComponent::on_frame_(const uint8_t *f, uint8_t n) {
         send_ack_();
         return;
       }
+      // A safeguard may have latched after this external request was queued;
+      // repeat the latch gate before encoding. SAFEGUARD_RESTORE passes this
+      // check (it already cleared register_write_allowed above).
+      if (w.source == WriteSource::EXTERNAL && !safeguard_external_write_allowed(w.addr)) {
+        if (w.dedupe) writes_.clear_cooldown(w.addr);
+        {
+          HW_STATE_LOCK();
+          write_status_.begin(w.addr, w.raw, w.dedupe);
+          write_status_.failed();
+        }
+        publish_write_diagnostics_();
+        ESP_LOGW("heatwhisper", "Dropping latched external write addr %u before NIBE transmission", w.addr);
+        send_ack_();
+        return;
+      }
       {
         HW_STATE_LOCK();
         write_status_.begin(w.addr, w.raw, w.dedupe);

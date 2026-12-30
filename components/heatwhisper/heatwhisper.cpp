@@ -104,6 +104,7 @@ bool HeatWhisperComponent::save_selection(const uint16_t *addrs, uint16_t n, uin
     saved_sel_ = s;
     has_saved_sel_ = true;
   }
+  prune_safeguards_for_selection_();
   return true;
 }
 void HeatWhisperComponent::refresh_saved_selection_() {
@@ -344,6 +345,7 @@ bool HeatWhisperComponent::enable_control(const std::string &model, uint8_t prot
     }
     drain_writes_failed_locked_();
   }
+  if (apply_optimizer) prune_safeguards_for_selection_();
   publish_write_diagnostics_();
   return true;
 }
@@ -554,9 +556,10 @@ void HeatWhisperComponent::setup() {
   if (!model_.empty()) activate_model_(model_);  // codegen pin or NVS override
   load_grant_();
   load_ota_alarm_flag_();
+  refresh_saved_selection_();  // resolve saved selection before safeguard gating
+  load_safeguards_();
   fallback_entities_ = !model_known_;
   create_entities();  // unpinned setup immediately exposes conservative fallback sensors
-  refresh_saved_selection_();
   ensure_polled(45001);  // always poll alarm register for OTA alarm-251 recovery
 #ifdef USE_OTA_STATE_LISTENER
   esphome::ota::get_global_ota_callback()->add_global_state_listener(this);
