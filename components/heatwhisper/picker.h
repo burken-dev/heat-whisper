@@ -38,6 +38,8 @@ class HeatWhisperPickerHandler final : public AsyncWebHandler, public Component 
   void send_picker_html_(AsyncWebServerRequest *request) const;
   void handle_save_(AsyncWebServerRequest *request);
   void handle_mode_save_(AsyncWebServerRequest *request);
+  void handle_safeguards_save_(AsyncWebServerRequest *request);
+  void handle_safeguard_reset_(AsyncWebServerRequest *request);
   void handle_control_enable_(AsyncWebServerRequest *request);
   void handle_control_disable_(AsyncWebServerRequest *request);
   bool require_post_access_(AsyncWebServerRequest *request, bool check_claimed = true) const;

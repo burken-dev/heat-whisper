@@ -185,6 +185,108 @@ void HeatWhisperComponent::execute_picker_command_(PickerCommand *cmd) {
     cmd->http_body = "alarm reset queued";
     return;
   }
+  if (cmd->type == PickerCommand::SAVE_SAFEGUARDS) {
+    if (!require_picker_cmd_access_(this, cmd, true)) return;
+    if (cmd->safeguard_count == 0) {
+      if (!save_safeguards(nullptr, 0)) {
+        cmd->http_status = 500;
+        cmd->http_body = "save failed";
+        return;
+      }
+      cmd->http_status = 200;
+      cmd->http_body = "saved";
+      return;
+    }
+    if (model_reboot_required()) {
+      cmd->http_status = 409;
+      cmd->http_body = "model changed: reboot required before saving safeguards";
+      return;
+    }
+    if (!model_known()) {
+      cmd->http_status = 409;
+      cmd->http_body = "unknown model: safeguards locked; set protocol and model in YAML and flash";
+      return;
+    }
+    if (security_mode() != SecurityMode::CONTROL) {
+      cmd->http_status = 403;
+      cmd->http_body = "safeguards require active NIBE control";
+      return;
+    }
+    HeatWhisperSelection sel{};
+    bool has_sel = false;
+    {
+      HW_STATE_LOCK();
+      has_sel = has_saved_sel_;
+      sel = saved_sel_;
+    }
+    for (uint16_t i = 0; i < cmd->safeguard_count; i++) {
+      const SafeguardConfig &e = cmd->safeguards[i];
+      if (!safeguard_fallback_allowed(e.addr, e.fallback_raw)) {
+        cmd->http_status = 400;
+        cmd->http_body = "invalid fallback value for register " + std::to_string(e.addr);
+        return;
+      }
+      bool selected_writable = false;
+      if (has_sel) {
+        for (uint16_t k = 0; k < sel.count && k < kMaxSelectionSlots; k++) {
+          if (sel.addrs[k] == e.addr && !sel.is_ro(k)) {
+            selected_writable = true;
+            break;
+          }
+        }
+      }
+      if (!selected_writable) {
+        cmd->http_status = 400;
+        cmd->http_body = "register " + std::to_string(e.addr) +
+                         " is not selected as writable";
+        return;
+      }
+    }
+    if (!save_safeguards(cmd->safeguards, cmd->safeguard_count)) {
+      cmd->http_status = 500;
+      cmd->http_body = "save failed";
+      return;
+    }
+    cmd->http_status = 200;
+    cmd->http_body = "saved";
+    return;
+  }
+  if (cmd->type == PickerCommand::RESET_SAFEGUARD) {
+    if (!require_picker_cmd_access_(this, cmd, true)) return;
+    switch (safeguard_recovery_action(cmd->safeguard_addr)) {
+      case SafeguardRecoveryResult::RESET:
+        cmd->http_status = 200;
+        cmd->http_body = "reset";
+        return;
+      case SafeguardRecoveryResult::RETRY_QUEUED:
+        cmd->http_status = 200;
+        cmd->http_body = "retry queued";
+        return;
+      case SafeguardRecoveryResult::NOT_LATCHED:
+        cmd->http_status = 409;
+        cmd->http_body = "not latched: no safeguard recovery pending";
+        return;
+      case SafeguardRecoveryResult::BUSY:
+        cmd->http_status = 409;
+        cmd->http_body = "busy: safeguard restoration already pending";
+        return;
+      case SafeguardRecoveryResult::NOT_READY:
+        cmd->http_status = 409;
+        cmd->http_body = "not ready: safeguard recovery unavailable";
+        return;
+      case SafeguardRecoveryResult::UNAUTHORIZED:
+        cmd->http_status = 403;
+        cmd->http_body = "unauthorized: control, model, selection, or bus policy denied recovery";
+        return;
+      case SafeguardRecoveryResult::SAVE_FAILED:
+        cmd->http_status = 500;
+        cmd->http_body = "save failed";
+        return;
+    }
+    cmd->http_status = 500;
+    cmd->http_body = "save failed";
+    return;
+  }
 }
 bool HeatWhisperComponent::dispatch_picker_command(std::shared_ptr<PickerCommand> cmd) {
   if (!cmd) return false;
@@ -256,7 +358,8 @@ bool HeatWhisperPickerHandler::canHandle(AsyncWebServerRequest *request) const {
   if (m != HTTP_POST) return false;
   return url == "/heatwhisper/registers/save" || url == "/heatwhisper/registers/mode" ||
          url == "/heatwhisper/control/enable" || url == "/heatwhisper/control/disable" ||
-         url == "/heatwhisper/reset_alarm" || url == "/heatwhisper/ota/upload";
+         url == "/heatwhisper/reset_alarm" || url == "/heatwhisper/safeguards/save" ||
+         url == "/heatwhisper/safeguards/reset" || url == "/heatwhisper/ota/upload";
 }
 static bool req_header_value_(AsyncWebServerRequest *request, const char *name, std::string *out) {
   if (request == nullptr || name == nullptr || out == nullptr) return false;
@@ -380,6 +483,8 @@ void HeatWhisperPickerHandler::handleRequest(AsyncWebServerRequest *request) {
       return;
     }
     if (url == "/heatwhisper/registers/mode") { this->handle_mode_save_(request); return; }
+    if (url == "/heatwhisper/safeguards/save") { this->handle_safeguards_save_(request); return; }
+    if (url == "/heatwhisper/safeguards/reset") { this->handle_safeguard_reset_(request); return; }
     this->handle_save_(request);
     return;
   }
@@ -538,6 +643,48 @@ void HeatWhisperPickerHandler::ListJsonCursor::produce_next_() {
         snprintf(num, sizeof(num), ",\"f\":%d", (int) meta->factor);
         pending_ += num;
       }
+      if (kind == 3) {
+        const char *opts = HW_STRINGS[meta->opts_idx];
+        if (opts == nullptr) opts = "";
+        pending_ += ",\"opts\":\"";
+        picker_esc_(pending_, opts);
+        pending_ += '"';
+      }
+      const HwSafeguardTemplate *tmpl = safeguard_template_for(addr);
+      if (tmpl != nullptr) {
+        snprintf(num, sizeof(num), ",\"sg_template\":%ld", (long) tmpl->fallback_raw);
+        pending_ += num;
+      }
+      const PickerSafeguardSnapshot *sg = nullptr;
+      for (uint16_t si = 0; si < snap_.safeguard_count; si++) {
+        if (snap_.safeguards[si].addr == addr) {
+          sg = &snap_.safeguards[si];
+          break;
+        }
+      }
+      if (sg != nullptr) {
+        pending_ += ",\"sg\":{\"fallback\":";
+        snprintf(num, sizeof(num), "%ld", (long) sg->fallback_raw);
+        pending_ += num;
+        pending_ += ",\"timeout\":";
+        snprintf(num, sizeof(num), "%lu", (unsigned long) sg->timeout_sec);
+        pending_ += num;
+        pending_ += ",\"active\":";
+        pending_ += sg->active ? '1' : '0';
+        pending_ += ",\"state\":\"";
+        picker_esc_(pending_, safeguard_status_text(sg->phase, sg->restore,
+                                                     sg->reset_available, sg->persist_failed));
+        pending_ += "\",\"remaining\":";
+        snprintf(num, sizeof(num), "%lu", (unsigned long) sg->remaining_sec);
+        pending_ += num;
+        pending_ += ",\"latched\":";
+        pending_ += sg->latched ? '1' : '0';
+        pending_ += ",\"reset\":";
+        pending_ += sg->reset_available ? '1' : '0';
+        pending_ += ",\"persist_failed\":";
+        pending_ += sg->persist_failed ? '1' : '0';
+        pending_ += '}';
+      }
       pending_ += '}';
       return;
     }
@@ -674,6 +821,72 @@ void HeatWhisperPickerHandler::handle_mode_save_(AsyncWebServerRequest *request)
   cmd->type = PickerCommand::SAVE_MODE;
   cmd->mode = request_arg_(request, "mode");
   cmd->model = request_arg_(request, "model");
+  this->dispatch_cmd_(request, std::move(cmd));
+}
+void HeatWhisperPickerHandler::handle_safeguards_save_(AsyncWebServerRequest *request) {
+  if (!this->require_post_access_(request, true)) return;
+  std::string csv = request_arg_(request, "safeguards");
+  bool non_empty = false;
+  for (char c : csv) {
+    if (c != ',') {
+      non_empty = true;
+      break;
+    }
+  }
+  if (non_empty) {
+    if (this->parent_->model_reboot_required()) {
+      request->send(409, "text/plain", "model changed: reboot required before saving safeguards");
+      return;
+    }
+    if (!this->parent_->model_known()) {
+      request->send(409, "text/plain", "unknown model: safeguards locked; set protocol and model in YAML and flash");
+      return;
+    }
+  }
+  auto cmd = std::make_shared<PickerCommand>();
+  cmd->type = PickerCommand::SAVE_SAFEGUARDS;
+  std::string bad;
+  auto err = parse_safeguards_csv(
+      csv,
+      [this](uint16_t a) {
+        return this->parent_->meta_for(a) != nullptr || safeguard_template_for(a) != nullptr;
+      },
+      cmd->safeguards, &cmd->safeguard_count, kMaxSelectionSlots, &bad);
+  if (err != SafeguardParseError::OK) {
+    if (err == SafeguardParseError::TOO_MANY) {
+      char m[32];
+      snprintf(m, sizeof(m), "too many (max %u)", kMaxSelectionSlots);
+      request->send(400, "text/plain", m);
+    } else {
+      std::string msg =
+          err == SafeguardParseError::DUPLICATE_ADDR ? ("duplicate register " + bad)
+          : err == SafeguardParseError::UNKNOWN_ADDR ? ("unknown register " + bad)
+                                                     : ("bad safeguard '" + bad + "'");
+      request->send(400, "text/plain", msg.c_str());
+    }
+    return;
+  }
+  this->dispatch_cmd_(request, std::move(cmd));
+}
+void HeatWhisperPickerHandler::handle_safeguard_reset_(AsyncWebServerRequest *request) {
+  if (!this->require_post_access_(request, true)) return;
+  std::string s = request_arg_(request, "addr");
+  uint32_t v = 0;
+  bool ok = !s.empty() && s.size() <= 5;
+  for (char c : s) {
+    if (c < '0' || c > '9') {
+      ok = false;
+      break;
+    }
+    v = v * 10 + static_cast<uint32_t>(c - '0');
+  }
+  if (!ok || v == 0 || v > 65535) {
+    request->send(400, "text/plain", "bad addr");
+    return;
+  }
+  auto cmd = std::make_shared<PickerCommand>();
+  cmd->type = PickerCommand::RESET_SAFEGUARD;
+  cmd->safeguard_addr = static_cast<uint16_t>(v);
   this->dispatch_cmd_(request, std::move(cmd));
 }
 #endif  // USE_NETWORK && !USE_ZEPHYR

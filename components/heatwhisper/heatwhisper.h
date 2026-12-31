@@ -227,11 +227,22 @@ struct PickerSnapshot {
 };
 
 struct PickerCommand {
-  enum Type : uint8_t { SAVE_SELECTION = 0, SAVE_MODE, ENABLE_CONTROL, DISABLE_CONTROL, RESET_ALARM };
+  enum Type : uint8_t {
+    SAVE_SELECTION = 0,
+    SAVE_MODE,
+    ENABLE_CONTROL,
+    DISABLE_CONTROL,
+    RESET_ALARM,
+    SAVE_SAFEGUARDS,
+    RESET_SAFEGUARD,
+  };
   Type type{SAVE_SELECTION};
   uint16_t addrs[HW_MAX_SELECTION]{};
   uint16_t count{0};
   uint64_t ro_mask{0};
+  SafeguardConfig safeguards[kMaxSelectionSlots]{};
+  uint16_t safeguard_count{0};
+  uint16_t safeguard_addr{0};
   std::string mode;
   std::string model;
   uint8_t protocol{0};
