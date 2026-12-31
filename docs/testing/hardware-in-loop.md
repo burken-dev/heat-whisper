@@ -43,3 +43,20 @@ Run this manual physical checklist before marking any model/controller/firmware 
    - On ESP32/ESP32-S3, hold physical `BOOT` (`GPIO0`) for 10 seconds and verify grant revocation + PSK clear + reboot into a fresh 15-min `unclaimed` pairing window (plus full USB erase/reflash verification).
 9. **Evidence capture for compatibility matrix:**
    - Capture sanitized `0x6D`, `0x68`/`0x6A`/`0x62`, and `0x6B` hex frames, record date, pump model, pump controller firmware, board, and HeatWhisper tag, and update [`docs/nibe-compatibility.md`](../nibe-compatibility.md).
+
+## Register Safeguards Verification (Non-Critical Test Window)
+
+Run this section only in a non-critical test window chosen by the operator, with the pump and heating system safe to observe. Do not claim register-safeguard release readiness until these steps are physically executed and recorded.
+
+1. **Preparation and EEPROM/watch baseline:** record current pump settings and a baseline EEPROM/write-count observation (for example pump EEPROM write counter or service-menu write count), then restore normal user settings afterward. Confirm `CONTROL` is enabled and `47370` (Allow Additive Heating) is saved as writable.
+2. **Configure a bounded test safeguard:** in the unlocked picker's Register Safeguards card, activate `47370` with fallback ON (`1`) and an explicit short test timeout (for example 2 minutes), save, and restart HeatWhisper. Confirm the `Allow Additive Heating Safeguard` diagnostic and `Reset Allow Additive Heating Safeguard` button appear.
+3. **Early ON readback stops expiry:** turn `47370` OFF from Home Assistant and confirm `override active`; before the timeout, turn it back ON and confirm the actual ON readback changes the diagnostic to `safe` and no latch/restoration occurs after the old deadline.
+4. **Repeated OFF does not extend:** turn `47370` OFF and repeat external OFF writes throughout the window; confirm the timer never extends and expiry occurs at the original deadline.
+5. **Expiry restores ON and rejects OFF:** at expiry confirm the latch diagnostic progresses through restore pending/queued/sent and the pump restores ON (confirmed by readback -> `latched: reset available`). Attempt another external OFF and confirm it is rejected with no optimistic state and pump remains ON.
+6. **Reboot retains the latch:** restart HeatWhisper (and simulate OTA/reboot while latched); confirm the latch remains active, external OFF stays rejected, and only manual recovery can clear it.
+7. **Reset requires confirmed ON:** with confirmed ON readback, trigger the HA reset button or picker Recover; confirm the latch clears only after persistence and external writes resume. Also verify reset is refused when the readback is not the fallback.
+8. **RS485 loss leaves restore pending:** latch a register while OFF, then disconnect RS485 or disable MODBUS40 before restoration completes; confirm the diagnostic stays `latched: restore pending` (no false restored/reset), and after bus recovery the pending restoration proceeds under normal `CONTROL`/cooldown policy.
+9. **Restart while OFF latches:** with a non-fallback OFF value and no prior latch, restart HeatWhisper; confirm boot fail-closed behavior latches the register because elapsed time is unknown.
+10. **Manual retry after failed restoration:** induce restoration failure (for example pump rejection or no matching post-transmission readback for 60 seconds); confirm `latched: restore failed` and that one manual recovery retry can queue restoration while staying latched until a matching readback.
+11. **Template activation cannot alter read-only permission:** verify activating or saving a template/safeguard never changes register selection, `CONTROL`, or Read-only status, and that a read-only/unselected register is ineligible.
+12. **Evidence and cleanup:** record write-count/EEPROM observations showing no per-readback or retry-spam writes, restore normal user settings, remove the test safeguard, and capture results/diagnostics in the release record. Hardware-in-loop verification remains required before release claims.

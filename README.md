@@ -82,6 +82,38 @@ Using another NIBE model (`F1145`, `F1245`, `F1345`, `VVM`, etc.)? Check the MOD
 - Registers are grouped into four safety tiers (`Read-only`, `Control`, `Installer`, `High Risk`), with `Installer` and `High Risk` hidden by default unless enabled or searched by exact 4–5 digit address. Any `R/W` register can be kept as **Read-only (sensor)**, and registers without catalog `min`/`max` bounds default to read-only.
 - The picker also exposes NIBE model pin / autodetect, **Disable Pump Control**, **Reset pump alarm** (explicit write `1` to `45171` in `CONTROL` with healthy bus), and HA-gated custom `.ota.bin` upload.
 
+### Register safeguards
+
+Opt-in, device-local backstop for registers controlled by Home Assistant or another external optimizer. Configure it in the separate **Register Safeguards** card in the unlocked picker; it applies only to the saved writable selection and requires `CONTROL` plus a restart to rebuild runtime entities. There is no YAML configuration. Built-in templates prefill only a register and fallback; timeout is required and starts empty.
+
+> Safeguards are inactive by default. A safeguard **never grants write permission**, never enables `CONTROL` or selects/unsaves a register, and **does not replace the heat pump's built-in protections**. HeatWhisper is **not a certified safety controller**; a fallback value is only the value HeatWhisper returns to, not a certified **guaranteed-safe** value for every pump/installation, and no timeout or template is claimed to guarantee freeze protection. Choose values and timeouts for your system.
+
+| Field | Example | Behavior |
+|---|---|---|
+| Register | `47370` Allow Additive Heating | Must already be saved as writable under `CONTROL`; changing it to read-only or removing it from the saved selection removes its safeguard and latch. |
+| Fallback | `1` (`ON`) | Raw value within the active model map: switch `0`/`1`, declared select raw option, or number in catalog `min..max` (unclamped numbers without catalog bounds are ineligible). |
+| Timeout | `30` minutes | Required, empty by default; whole minutes `1..43200` (stored as `60..2592000` seconds). |
+
+**Six inactive templates** appear only for registers supported by the active model; no timeout is prefilled for them, and `43005` Degree Minutes is deliberately excluded:
+
+| Register | Fallback raw | Display |
+|---|---:|---|
+| `47011` | `0` | `0` |
+| `47041` | `1` | `Normal` |
+| `47370` | `1` | `ON` |
+| `47371` | `1` | `ON` |
+| `47387` | `1` | `ON` |
+| `48132` | `0` | `Off` |
+
+Semantics:
+
+- **Continuous actual-value timing:** timing follows authoritative pump readbacks, not how often an automation writes. While the actual readback equals the fallback the timer is stopped. A different actual readback starts a full timeout from that moment; repeated non-fallback readbacks (or external writes) never extend or reset it. An **actual** readback equal to the fallback stops and resets the timer; a later non-fallback readback starts a new full timeout. Merely requesting the fallback does not stop the timer.
+- **Persistent manual latch:** when the timeout expires, HeatWhisper latches the register and persists the latch. All external writes are blocked at queue entry and again immediately before transmission. Only the internal fallback restoration write may proceed, using normal `CONTROL`, exact-model, healthy-bus, deduplication, and 60-second per-register cooldown policy. A latched register remains latched across restart and OTA until a manual per-register recovery action (HA `Reset <Register Name> Safeguard` button or picker **Recover**).
+- **Recovery:** reset is available only when latched, the latest confirmed readback equals the fallback, the bus is healthy, and `CONTROL` is active; the latch clears only after the cleared latch is persisted (a save failure keeps it latched with a `state save failed` diagnostic). If latched and restoration failed, recovery queues one manual retry and stays latched; pending/queued/sent recovery does not duplicate. Picker responses are truthful (`409` when the current state cannot reset/retry, `403` unauthorized, `500` persistence failure).
+- **Fail-closed reboot:** before the first readback, external writes are rejected. On boot with a non-fallback value, the register latches because the elapsed time is unknown (so a restart cannot restart or bypass a timeout); a persisted latch stays latched even if the pump now reads the fallback.
+- **Failure behavior:** restoration stays pending while `CONTROL`, model, or bus policy blocks writes (for example during bus loss). Pump rejection or 60 seconds without a matching post-transmission readback marks restoration failed and requires manual retry; it is not retried indefinitely.
+- **Diagnostics:** each active safeguard creates `<Register Name> Safeguard` (text sensor) and `Reset <Register Name> Safeguard` (config button). Stable states: `waiting for readback`, `safe`, `override active`, `latched: restore pending`, `latched: restore queued`, `latched: restore sent`, `latched: restore failed`, `latched: reset available`, and `latched: state save failed`.
+
 ---
 
 ## Works With (External Optimizers & Platforms)

@@ -51,6 +51,70 @@ def test_issue_and_pr_templates_exist_and_parse():
     assert "docs/nibe-compatibility.md" in pr
 
 
+def test_release_docs_document_register_safeguards():
+    readme = _read("README.md")
+    assert "### Register safeguards" in readme
+    lower = readme.lower()
+    for phrase in (
+        "continuous actual-value timing",
+        "timeout is required",
+        "1..43200",
+        "no timeout is prefilled",
+        "six inactive templates",
+        "guaranteed-safe",
+        "persistent manual latch",
+        "fail-closed",
+        "elapsed time is unknown",
+        "blocked",
+        "restore pending",
+        "manual retry",
+        "never grants write permission",
+        "does not replace the heat pump's built-in protections",
+        "not a certified safety controller",
+    ):
+        assert phrase in lower, f"README missing safeguard phrase {phrase!r}"
+    for addr, fallback in (
+        ("47011", "0"),
+        ("47041", "1"),
+        ("47370", "1"),
+        ("47371", "1"),
+        ("47387", "1"),
+        ("48132", "0"),
+    ):
+        assert f"| `{addr}` | `{fallback}` |" in readme, f"README missing template {addr}:{fallback}"
+    assert "`43005`" in readme and "excluded" in lower
+
+
+def test_hil_checklist_documents_register_safeguards():
+    text = _read("docs/testing/hardware-in-loop.md")
+    lower = text.lower()
+    for needle in (
+        "47370",
+        "fallback on",
+        "short test timeout",
+        "non-critical test window",
+        "early on readback",
+        "repeated off",
+        "reboot retains the latch",
+        "reset requires confirmed on",
+        "rs485 loss",
+        "restart while off latches",
+        "template activation cannot alter read-only permission",
+        "eeprom/write-count",
+        "restore normal user settings",
+    ):
+        assert needle in lower, f"HIL checklist missing {needle!r}"
+
+
+def test_changelog_documents_register_safeguards_without_claiming_hil():
+    text = _read("CHANGELOG.md")
+    unreleased = text.split("## [Unreleased]", 1)[1]
+    lower = unreleased.lower()
+    assert "register safeguard" in lower
+    assert "hardware-in-loop verification remains pending" in lower
+    assert "hil passed" not in lower and "hardware-in-loop passed" not in lower
+
+
 def test_readme_links_support_and_security_docs():
     readme = _read("README.md")
     for needle in (
