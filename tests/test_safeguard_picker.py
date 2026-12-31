@@ -916,14 +916,19 @@ def test_safeguard_picker_ui_contract():
     assert "latched" in save_sel and "pruned" in save_sel
     assert "if(latched.length)" in save_sel
     assert "Latched safeguards lose their latch" in save_sel
+    assert "external writes resume after restart" in save_sel
     assert "const lat=" not in save_sel
+
+    # Successful save re-enables controls immediately even if refresh fails.
+    ok_path = save_sg.split("if(r.ok){", 1)[1].split("}else", 1)[0]
+    assert "sgBusy=false;sgGate();" in ok_path
+    assert ok_path.index("sgGate()") < ok_path.index("loadStatus(true)")
 
     # Specific validation errors and complete desired CSV.
     csv = script.split("function sgCsv", 1)[1].split("function ", 1)[0]
     assert "Missing fallback for " in csv
     assert "Missing timeout for " in csv
     assert "Timeout must be 1..43200 whole minutes for " in csv
-    assert "m*60" in csv or "minutes*60" in csv
     assert "join(',')" in csv and "SGL.querySelectorAll('.sg-row')" in csv
     assert "g.errors" in save_sg
 
@@ -934,3 +939,13 @@ def test_safeguard_picker_ui_contract():
     assert "sgBusy=true" in save_sg and "sgBusy=false" in save_sg
     assert "sgBusy=true" in reset and "sgBusy=false" in reset
     assert "sgBusy" in script and "disabled=!can" in script
+
+
+def test_safeguard_picker_timeout_csv_sends_whole_minutes():
+    html = open(os.path.join(COMP, "picker.html"), encoding="utf-8").read()
+    script = html.split("<script>", 1)[1]
+    csv = script.split("function sgCsv", 1)[1].split("function ", 1)[0]
+    # Backend parse_safeguards_csv treats the third field as whole minutes and
+    # multiplies by 60 once; the UI must send minutes unchanged.
+    assert "*60" not in csv
+    assert "out.push(a+':'+raw+':'+minutes)" in csv

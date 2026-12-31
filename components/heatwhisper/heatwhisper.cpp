@@ -356,7 +356,11 @@ bool HeatWhisperComponent::enable_control(const std::string &model, uint8_t prot
     }
     drain_writes_failed_locked_();
   }
-  if (apply_optimizer) prune_safeguards_for_selection_();
+  if (apply_optimizer) {
+    if (!prune_safeguards_for_selection_()) {
+      ESP_LOGW("heatwhisper", "Optimizer preset safeguard prune failed to persist");
+    }
+  }
   publish_write_diagnostics_();
   publish_safeguard_diagnostics_();
   return true;

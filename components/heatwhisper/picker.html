@@ -233,7 +233,7 @@ function sgCsv(skip){
       errors.push('Timeout must be 1..43200 whole minutes for '+a+'.');
       continue;
     }
-    if(raw!==null)out.push(a+':'+raw+':'+(minutes*60));
+    if(raw!==null)out.push(a+':'+raw+':'+minutes);
   }
   return {csv:out.join(','),errors:errors,removed:removed};
 }
@@ -248,7 +248,8 @@ function saveSg(skip){
   fetch('/heatwhisper/safeguards/save',{method:'POST',headers:HDRS,body:'safeguards='+encodeURIComponent(g.csv)})
   .then(async r=>{
     if(r.ok){
-      sgDirty=false;sgBusy=false;needsRestart=true;updateSteps();
+      sgDirty=false;sgBusy=false;sgGate();
+      needsRestart=true;updateSteps();
       SGM.textContent='Saved. Press Restart HeatWhisper in Home Assistant to apply.';
       loadStatus(true);
     }else{
@@ -480,8 +481,7 @@ S.onclick=()=>{
   if(pruned.length){
     const latched=pruned.filter(r=>r.sg.latched);
     const parts=['Saving this selection removes safeguards for read-only or unselected registers: '+pruned.map(r=>r.a+' '+r.t).join(', ')+'.'];
-    if(latched.length)parts.push('Latched safeguards lose their latch and external writes resume for: '+latched.map(r=>r.a+' '+r.t).join(', ')+'.');
-    else parts.push('Pruned via read-only or unselected registers.');
+    if(latched.length)parts.push('Latched safeguards lose their latch and external writes resume after restart for: '+latched.map(r=>r.a+' '+r.t).join(', ')+'.');
     parts.push('Proceed and save?');
     if(!confirm(parts.join('\n')))return;
   }

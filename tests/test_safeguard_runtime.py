@@ -79,6 +79,25 @@ inline ESPPreferences *global_preferences = &stub_preferences;
 """
 
 STUBS = dict(BASE_STUBS)
+STUBS["esphome/core/log.h"] = r"""
+#pragma once
+#include <cstdint>
+namespace esphome {
+inline uint32_t stub_warning_count = 0;
+template <typename... Args>
+inline void stub_warn(Args &&...args) {
+  stub_warning_count++;
+  ((void) args, ...);
+}
+template <typename... Args>
+inline void stub_log(Args &&...args) { ((void) args, ...); }
+}  // namespace esphome
+#define ESP_LOGI(tag, ...) ::esphome::stub_log(__VA_ARGS__)
+#define ESP_LOGW(tag, ...) ::esphome::stub_warn(__VA_ARGS__)
+#define ESP_LOGD(tag, ...) ::esphome::stub_log(__VA_ARGS__)
+#define ESP_LOGE(tag, ...) ::esphome::stub_log(__VA_ARGS__)
+#define ESP_LOGV(tag, ...) ::esphome::stub_log(__VA_ARGS__)
+"""
 STUBS["esphome/core/preferences.h"] = PREFS_STUB
 STUBS["esphome/components/number/number.h"] = r"""
 #pragma once
@@ -141,6 +160,7 @@ struct TestHW : HeatWhisperComponent {
 
 [[maybe_unused]] static void reset_all() {
   stub_pref_store().clear();
+  stub_warning_count = 0;
   stub_pref_save_fails = false;
   stub_pref_save_fail_type = 0;
   stub_pref_save_fail_count = 0;
@@ -686,6 +706,7 @@ def test_invalid_latched_entry_fails_closed():
   store_safeguards(r);
   TestHW hw;
   make_guardian(hw, "F750", {47011});
+  assert(stub_warning_count == 1);
   hw.record_bus_success_();
   assert(hw.safeguards_.empty());                       // no restoration runtime
   assert(hw.safeguard_blocked_.size() == 1 && hw.safeguard_blocked_[0] == 47011);
@@ -701,17 +722,19 @@ def test_invalid_latched_entry_fails_closed():
   store_safeguards(r);
   TestHW hw;
   make_guardian(hw, "F750", {47011});
+  assert(stub_warning_count == 1);
   hw.record_bus_success_();
   assert(hw.safeguards_.empty());
   assert(hw.safeguard_blocked_.size() == 1);
   assert(!hw.safeguard_external_write_allowed(47011));
 }
 {
-  // An unlatched invalid entry is simply inactive: no restore, no gate.
+  // An unlatched invalid entry is disabled and logged: no restore, no gate.
   reset_all();
   store_safeguards(rec1(47011, 1000, 60));  // latched == 0
   TestHW hw;
   make_guardian(hw, "F750", {47011});
+  assert(stub_warning_count == 1);
   assert(hw.safeguards_.empty() && hw.safeguard_blocked_.empty());
   assert(hw.safeguard_external_write_allowed(47011));
 }
@@ -743,6 +766,30 @@ def test_prune_nvs_failure_is_truthful():
   assert(snap.safeguard_count == 2);
   const PickerSafeguardSnapshot *p = snap_find(snap, 47041);
   assert(p != nullptr && p->persist_failed);
+}
+""", MARK)
+
+
+def test_optimizer_preset_prune_failure_is_logged():
+    _compile_and_run(r"""
+{
+  reset_all();
+  TestHW hw;
+  make_guardian(hw, "F750", {47537});
+  SafeguardConfig e[1] = {{47537, 0, 60}};
+  assert(hw.save_safeguards(e, 1));
+  assert(hw.saved_safeguards_.count == 1);
+
+  // Fail only safeguard persistence; optimizer preset still activates control,
+  // logs the prune failure, and leaves the prior saved safeguard intact.
+  stub_pref_save_fail_type = HW_SAFEGUARD_TYPE;
+  assert(hw.enable_control("F750", 0, HW_FW_VERSION, "optimizer"));
+  assert(stub_warning_count == 1);
+  assert(hw.saved_safeguards_.count == 1 &&
+         hw.saved_safeguards_.entries[0].addr == 47537);
+  HeatWhisperSafeguards rec = load_safeguards_nvs();
+  assert(rec.count == 1 && rec.entries[0].addr == 47537);
+  assert(hw.safeguard_persist_failed_);
 }
 """, MARK)
 

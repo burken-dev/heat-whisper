@@ -1,6 +1,5 @@
 // components/heatwhisper/safeguard.cpp — safeguard persistence, strict
-// fallback validation, and the external-write latch gate. Runtime restoration
-// (readback observation, restore scheduling, recovery) is Task 4.
+// fallback validation, external-write latch gate, and runtime restoration.
 #include "heatwhisper.h"
 #include <cstdlib>
 #include <cstring>
@@ -148,17 +147,6 @@ bool HeatWhisperComponent::commit_safeguards_(const HeatWhisperSafeguards &candi
   return ok;
 }
 
-// Re-persist the current saved config (Task 4 live-latch extension point).
-bool HeatWhisperComponent::persist_safeguards_() {
-  HW_SAFEGUARD_SAVE_LOCK();
-  HeatWhisperSafeguards current{};
-  {
-    HW_STATE_LOCK();
-    current = saved_safeguards_;
-  }
-  return commit_safeguards_(current, 0, true);
-}
-
 bool HeatWhisperComponent::persist_safeguard_latch_(uint16_t addr, bool latched) {
   HW_SAFEGUARD_SAVE_LOCK();
   return persist_safeguard_latch_locked_(addr, latched);
@@ -291,7 +279,12 @@ void HeatWhisperComponent::load_safeguards_() {
         if (!valid) {
           // A latched entry whose config became invalid can no longer authorize
           // a restoration, but its latch must still reject external writes.
-          if (se->latched != 0) blocked.push_back(addr);
+          if (se->latched != 0) {
+            blocked.push_back(addr);
+            ESP_LOGW("heatwhisper", "Safeguard %u blocked: stored configuration is invalid", addr);
+          } else {
+            ESP_LOGW("heatwhisper", "Safeguard %u disabled: stored configuration is invalid", addr);
+          }
           continue;
         }
         SafeguardRuntime rt;

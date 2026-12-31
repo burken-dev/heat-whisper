@@ -485,7 +485,6 @@ class HeatWhisperComponent : public esphome::Component,
  protected:
   static const HwMeta *meta_for_model_(const HwModel *am, uint16_t addr);
   void load_safeguards_();
-  bool persist_safeguards_();
   bool persist_safeguard_latch_(uint16_t addr, bool latched);
   bool persist_safeguard_latch_locked_(uint16_t addr, bool latched);
   bool prune_safeguards_for_selection_();
