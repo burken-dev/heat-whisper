@@ -53,7 +53,7 @@ def extract_gz_bytes(hdr_text: str) -> bytes | None:
 def check_header(
     html_path: str = HTML_PATH,
     hdr_path: str = HDR_PATH,
-    max_bytes: int = 8192,
+    max_bytes: int = 10240,
 ) -> tuple[bool, str]:
     try:
         with open(html_path, "rb") as fh:

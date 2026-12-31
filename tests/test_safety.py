@@ -332,7 +332,7 @@ def test_picker_ui_sync():
     ui_hdr = open(PICKER_UI_H, encoding="utf-8").read()
     raw_bytes = [int(x, 16) for x in re.findall(r"0x[0-9a-fA-F]{2}", ui_hdr)]
     gz_bytes = bytes(raw_bytes)
-    assert 0 < len(gz_bytes) < 8192
+    assert 0 < len(gz_bytes) < 10240
     assert gzip.decompress(gz_bytes) == open(PICKER_HTML, "rb").read()
 
     html = open(PICKER_HTML, encoding="utf-8").read()

@@ -4,6 +4,13 @@ All notable changes to HeatWhisper are documented in this file.
 
 ## [Unreleased]
 
+### Register Safeguards
+
+- Added opt-in, device-local per-register safeguards configured from the authenticated picker **Register Safeguards** card: continuous actual-value timing, required `1..43200`-minute timeouts, six inactive templates (`{47011:0, 47041:1, 47370:1, 47371:1, 47387:1, 48132:0}`, `43005` excluded), persistent manual-latch state across restart/OTA, fail-closed boot behavior, and internal fallback restoration under `CONTROL`/model/bus/dedupe/60-second cooldown policy.
+- Added truthful `<Register Name> Safeguard` diagnostics and `Reset <Register Name> Safeguard` recovery buttons.
+- Safety boundary: safeguards never grant write permission, change selection/`CONTROL`, or replace pump protections.
+- Verification: host tests and board/config checks pass, but hardware-in-loop verification remains pending (`docs/testing/hardware-in-loop.md`); host tests alone do not establish pump behavior.
+
 ### Security & Breaking Migration Notes (P0)
 
 - **Three-state Option A runtime security model (`UNCLAIMED` → `CLAIMED` → `CONTROL`):**

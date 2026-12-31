@@ -12,7 +12,7 @@ COMP = os.path.join(REPO, "components", "heatwhisper")
 HDR = os.path.join(COMP, "heatwhisper.h")
 CPP = os.path.join(COMP, "heatwhisper.cpp")
 PICKER_CPP = os.path.join(COMP, "picker_handler.cpp")
-COMPONENT_CPPS = ("heatwhisper.cpp", "nibe_bus.cpp", "picker_handler.cpp", "ota_upload.cpp")
+COMPONENT_CPPS = ("heatwhisper.cpp", "safeguard.cpp", "nibe_bus.cpp", "picker_handler.cpp", "ota_upload.cpp")
 COMPONENT_CPP_PATHS = [os.path.join(COMP, name) for name in COMPONENT_CPPS]
 
 # Minimal ESPHome stubs: just enough surface to compile heatwhisper.cpp on the
@@ -247,7 +247,7 @@ class Switch {
     "esphome/components/button/button.h": """\
 #pragma once
 #include <cstdint>
-enum EntityCategory : uint8_t { ENTITY_CATEGORY_NONE = 0, ENTITY_CATEGORY_CONFIG = 1 };
+enum EntityCategory : uint8_t { ENTITY_CATEGORY_NONE = 0, ENTITY_CATEGORY_CONFIG = 1, ENTITY_CATEGORY_DIAGNOSTIC = 2 };
 static constexpr uint8_t ENTITY_FIELD_ENTITY_CATEGORY_SHIFT = 26;
 namespace esphome::button {
 class Button {
@@ -268,18 +268,28 @@ class Button {
 #include "esphome/components/number/number.h"
 #include "esphome/components/select/select.h"
 #include "esphome/components/switch/switch.h"
+#include "esphome/components/text_sensor/text_sensor.h"
 #include "esphome/components/button/button.h"
 namespace esphome {
 class Application {
  public:
-  std::vector<std::string> sensors, numbers, switches, selects;
+  std::vector<std::string> sensors, numbers, switches, selects, text_sensors, button_titles;
+  std::vector<text_sensor::TextSensor *> text_sensor_entities;
+  std::vector<uint32_t> text_sensor_fields, button_fields, text_sensor_hashes, button_hashes;
   std::vector<button::Button *> buttons;
   int reboot_count{0};
   void register_sensor(sensor::Sensor *, const char *title, uint32_t, uint32_t) { sensors.push_back(title); }
   void register_number(number::Number *, const char *title, uint32_t, uint32_t) { numbers.push_back(title); }
   void register_switch(switch_::Switch *, const char *title, uint32_t, uint32_t) { switches.push_back(title); }
   void register_select(select::Select *, const char *title, uint32_t, uint32_t) { selects.push_back(title); }
-  void register_button(button::Button *button, const char *, uint32_t, uint32_t) { buttons.push_back(button); }
+  void register_text_sensor(text_sensor::TextSensor *entity, const char *title, uint32_t hash, uint32_t fields) {
+    text_sensors.push_back(title); text_sensor_entities.push_back(entity);
+    text_sensor_fields.push_back(fields); text_sensor_hashes.push_back(hash);
+  }
+  void register_button(button::Button *button, const char *title, uint32_t hash, uint32_t fields) {
+    buttons.push_back(button); button_titles.push_back(title);
+    button_fields.push_back(fields); button_hashes.push_back(hash);
+  }
   void safe_reboot() { reboot_count++; }
   void wake_loop_threadsafe() {}
 };
@@ -826,7 +836,7 @@ def test_no_delayed_entity_registration_path():
 
 
 def test_queue_write_gates_on_reboot_required():
-    body = _read(HDR).split("void queue_write")[1].split("void add_sensor")[0]
+    body = _read(HDR).split("QueueResult queue_write")[1].split("void add_sensor")[0]
     assert "model_reboot_required_" in body
 
 

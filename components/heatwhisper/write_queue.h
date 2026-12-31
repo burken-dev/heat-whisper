@@ -9,10 +9,12 @@
 #include <vector>
 namespace esphome {
 namespace heatwhisper {
+enum class WriteSource : uint8_t { EXTERNAL_WRITE = 0, SAFEGUARD_RESTORE = 1 };
 struct WriteRequest {
   uint16_t addr;
   int32_t raw;
   bool dedupe{true};
+  WriteSource source{WriteSource::EXTERNAL_WRITE};
 };
 enum class QueueResult : uint8_t {
   ENQUEUED = 0,
@@ -22,6 +24,9 @@ enum class QueueResult : uint8_t {
   SKIPPED_DUPE,
   DROPPED_UNWRITABLE,
   EVICTED_OLDEST,
+  DROPPED_FULL,
+  DROPPED_UNAUTHORIZED,
+  DROPPED_LATCHED,
 };
 class WriteQueue {
  public:
@@ -62,16 +67,37 @@ class WriteQueue {
         last_tx_ms_.erase(last_tx_ms_.begin() + (ptrdiff_t) (i - 1));
       }
     }
-    for (size_t i = 0; i < pending_.size(); i++) {
-      if (!pending_[i].dedupe || !is_cooling_down(pending_[i].addr, now_ms)) {
-        if (out != nullptr) *out = pending_[i];
-        WriteRequest popped = pending_[i];
-        pending_.erase(pending_.begin() + (ptrdiff_t) i);
-        if (popped.dedupe) mark_transmitted(popped.addr, now_ms);
-        return true;
+    // Eligible safeguard restorations go first, then ordinary requests; both
+    // retain the existing dedupe/cooldown handling.
+    for (int pass = 0; pass < 2; pass++) {
+      WriteSource want = (pass == 0) ? WriteSource::SAFEGUARD_RESTORE : WriteSource::EXTERNAL_WRITE;
+      for (size_t i = 0; i < pending_.size(); i++) {
+        if (pending_[i].source != want) continue;
+        if (!pending_[i].dedupe || !is_cooling_down(pending_[i].addr, now_ms)) {
+          if (out != nullptr) *out = pending_[i];
+          WriteRequest popped = pending_[i];
+          pending_.erase(pending_.begin() + (ptrdiff_t) i);
+          if (popped.dedupe) mark_transmitted(popped.addr, now_ms);
+          return true;
+        }
       }
     }
     return false;
+  }
+
+  // Remove every queued, non-transmitted restoration for addr; report whether
+  // anything was removed. Ordinary entries are never touched.
+  bool cancel_safeguard_restore(uint16_t addr) {
+    bool removed = false;
+    for (size_t i = 0; i < pending_.size();) {
+      if (pending_[i].addr == addr && pending_[i].source == WriteSource::SAFEGUARD_RESTORE) {
+        pending_.erase(pending_.begin() + (ptrdiff_t) i);
+        removed = true;
+      } else {
+        i++;
+      }
+    }
+    return removed;
   }
 
   void record_known(uint16_t addr, int32_t raw) {
@@ -94,9 +120,11 @@ class WriteQueue {
     return false;
   }
 
-  QueueResult enqueue(uint16_t addr, int32_t raw, bool dedupe = true, bool in_flight = false) {
+  QueueResult enqueue(uint16_t addr, int32_t raw, bool dedupe = true, bool in_flight = false,
+                      WriteSource source = WriteSource::EXTERNAL_WRITE) {
     if (!nibe::is_writable(addr)) return QueueResult::DROPPED_UNWRITABLE;
     const size_t start = (in_flight && !pending_.empty()) ? 1 : 0;
+    const bool restore = (source == WriteSource::SAFEGUARD_RESTORE);
     if (dedupe) {
       bool has_base = false;
       int32_t base_raw = 0;
@@ -110,12 +138,20 @@ class WriteQueue {
       }
       for (size_t i = start; i < pending_.size(); i++) {
         if (pending_[i].addr != addr) continue;
-        if (pending_[i].raw == raw) return QueueResult::SKIPPED_DUPE;
+        // A queued restoration is authoritative: nothing may overwrite or evict it.
+        if (pending_[i].source == WriteSource::SAFEGUARD_RESTORE) {
+          return QueueResult::SKIPPED_DUPE;
+        }
+        if (pending_[i].raw == raw) {
+          if (restore) pending_[i].source = WriteSource::SAFEGUARD_RESTORE;
+          return QueueResult::SKIPPED_DUPE;
+        }
         if (has_base && base_raw == raw) {
           pending_.erase(pending_.begin() + (ptrdiff_t) i);
           return QueueResult::CANCELLED;
         }
         pending_[i].raw = raw;
+        if (restore) pending_[i].source = WriteSource::SAFEGUARD_RESTORE;
         return QueueResult::COALESCED;
       }
       if (has_base && base_raw == raw) {
@@ -124,10 +160,18 @@ class WriteQueue {
     }
     bool evicted = false;
     if (pending_.size() >= kMaxPending) {
-      pending_.erase(pending_.begin() + (ptrdiff_t) start);
-      evicted = true;
+      // Evict the oldest eligible ordinary request; never a restoration or
+      // an in-flight entry. Report full when none is evictable.
+      for (size_t i = start; i < pending_.size(); i++) {
+        if (pending_[i].source == WriteSource::EXTERNAL_WRITE) {
+          pending_.erase(pending_.begin() + (ptrdiff_t) i);
+          evicted = true;
+          break;
+        }
+      }
+      if (!evicted) return QueueResult::DROPPED_FULL;
     }
-    pending_.push_back({addr, raw, dedupe});
+    pending_.push_back({addr, raw, dedupe, source});
     return evicted ? QueueResult::EVICTED_OLDEST : QueueResult::ENQUEUED;
   }
 

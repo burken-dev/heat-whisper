@@ -200,25 +200,39 @@ int main() {
 """
 
 
-def _compile_and_run():
+def _compile_and_run(source, marker):
     d = os.path.join(REPO, "components", "heatwhisper")
     with tempfile.TemporaryDirectory() as td:
         src = os.path.join(td, "harness.cpp")
         exe = os.path.join(td, "harness")
         with open(src, "w") as fh:
-            fh.write(HARNESS)
+            fh.write(source)
         p = subprocess.run(
             ["g++", "-std=c++17", "-Wall", "-Werror", src, "-o", exe, f"-I{d}"],
             capture_output=True, text=True)
         assert p.returncode == 0, f"compile failed:\n{p.stderr}"
         p = subprocess.run([exe], capture_output=True, text=True)
         assert p.returncode == 0, f"harness failed:\n{p.stdout}\n{p.stderr}"
-        assert "write_queue harness ok" in p.stdout
+        assert marker in p.stdout
+
+
+def _run_restore_body(body):
+    source = (
+        "#include \"write_queue.h\"\n"
+        "#include <cassert>\n"
+        "#include <cstdio>\n"
+        "using namespace esphome::heatwhisper;\n"
+        "int main() {\n" + body + "\n"
+        "  printf(\"queue restore harness ok\\n\");\n"
+        "  return 0;\n"
+        "}\n"
+    )
+    _compile_and_run(source, "queue restore harness ok")
 
 
 def test_write_queue_header_compiles_and_passes_vectors():
     assert os.path.exists(WQ_H), "components/heatwhisper/write_queue.h missing"
-    _compile_and_run()
+    _compile_and_run(HARNESS, "write_queue harness ok")
 
 
 def test_write_queue_header_has_no_esphome_deps():
@@ -251,3 +265,141 @@ def test_heatwhisper_wires_write_queue():
     for name in ("base.yaml", "security_universal.yaml", "security_hardened.yaml"):
         profile = open(os.path.join(REPO, "packages", name)).read()
         assert "queue_write(45171, 1, false)" not in profile
+
+
+def test_restore_cannot_be_overwritten_or_evicted():
+    _run_restore_body(r"""
+  {
+    WriteQueue q;
+    // A restoration coalesces an older external request for the same address
+    // to the fallback raw and marks it SAFEGUARD_RESTORE.
+    q.record_known(47011, 0);
+    assert(q.enqueue(47011, 1) == QueueResult::ENQUEUED);
+    assert(q.enqueue(47011, 2, true, false, WriteSource::SAFEGUARD_RESTORE)
+           == QueueResult::COALESCED);
+    assert(q.size() == 1);
+    assert(q.front().raw == 2);
+    assert(q.front().source == WriteSource::SAFEGUARD_RESTORE);
+    // Subsequent external enqueues cannot change the pending restoration.
+    assert(q.enqueue(47011, 3) == QueueResult::SKIPPED_DUPE);
+    assert(q.size() == 1);
+    assert(q.front().raw == 2);
+    assert(q.front().source == WriteSource::SAFEGUARD_RESTORE);
+  }
+  {
+    // A full queue evicts the oldest ordinary request before any restoration.
+    WriteQueue q;
+    assert(q.enqueue(47011, 2, true, false, WriteSource::SAFEGUARD_RESTORE)
+           == QueueResult::ENQUEUED);
+    assert(q.enqueue(47041, 1) == QueueResult::ENQUEUED);
+    assert(q.enqueue(47370, 1) == QueueResult::ENQUEUED);
+    assert(q.enqueue(47371, 1) == QueueResult::ENQUEUED);
+    assert(q.enqueue(47387, 1) == QueueResult::EVICTED_OLDEST);
+    assert(q.size() == 4);
+    assert(q.front().addr == 47011);
+    assert(q.front().source == WriteSource::SAFEGUARD_RESTORE);
+  }""")
+
+
+def test_restore_has_ready_priority_and_normal_cooldown():
+    _run_restore_body(r"""
+  {
+    WriteQueue q;
+    q.record_known(47011, 0);
+    q.record_known(48132, 0);
+    // Ordinary request queued first, restoration queued second.
+    assert(q.enqueue(48132, 2) == QueueResult::ENQUEUED);
+    assert(q.enqueue(47011, 1, true, false, WriteSource::SAFEGUARD_RESTORE)
+           == QueueResult::ENQUEUED);
+    WriteRequest w{};
+    // Eligible restoration is selected before the older ordinary request.
+    assert(q.pop_ready(10000, &w));
+    assert(w.addr == 47011 && w.raw == 1);
+    assert(w.source == WriteSource::SAFEGUARD_RESTORE);
+    assert(q.size() == 1 && q.front().addr == 48132);
+    assert(q.pop_ready(10000, &w));
+    assert(w.addr == 48132 && w.source == WriteSource::EXTERNAL_WRITE);
+    assert(q.empty());
+    // Same-register restoration still waits out the 60s cooldown.
+    assert(q.enqueue(47011, 1, true, false, WriteSource::SAFEGUARD_RESTORE)
+           == QueueResult::ENQUEUED);
+    assert(!q.pop_ready(10000, &w));
+    assert(q.size() == 1);
+    assert(q.pop_ready(70000, &w));
+    assert(w.addr == 47011 && w.source == WriteSource::SAFEGUARD_RESTORE);
+    assert(q.empty());
+  }""")
+
+
+def test_restore_duplicate_marks_existing_request():
+    _run_restore_body(r"""
+  {
+    WriteQueue q;
+    assert(q.enqueue(47011, 2) == QueueResult::ENQUEUED);
+    assert(q.front().source == WriteSource::EXTERNAL_WRITE);
+    // A duplicate restoration with the same value upgrades the pending origin
+    // so transmission hooks see SAFEGUARD_RESTORE.
+    assert(q.enqueue(47011, 2, true, false, WriteSource::SAFEGUARD_RESTORE)
+           == QueueResult::SKIPPED_DUPE);
+    assert(q.size() == 1 && q.front().raw == 2);
+    assert(q.front().source == WriteSource::SAFEGUARD_RESTORE);
+  }""")
+
+
+def test_full_restore_queue_reports_full():
+    _run_restore_body(r"""
+  {
+    // Every entry is a restoration: no evictable ordinary entry exists.
+    WriteQueue q;
+    assert(q.enqueue(47011, 2, true, false, WriteSource::SAFEGUARD_RESTORE)
+           == QueueResult::ENQUEUED);
+    assert(q.enqueue(47041, 2, true, false, WriteSource::SAFEGUARD_RESTORE)
+           == QueueResult::ENQUEUED);
+    assert(q.enqueue(47370, 2, true, false, WriteSource::SAFEGUARD_RESTORE)
+           == QueueResult::ENQUEUED);
+    assert(q.enqueue(47371, 2, true, false, WriteSource::SAFEGUARD_RESTORE)
+           == QueueResult::ENQUEUED);
+    assert(q.enqueue(47387, 1) == QueueResult::DROPPED_FULL);
+    assert(q.size() == 4);
+    assert(q.front().source == WriteSource::SAFEGUARD_RESTORE);
+  }
+  {
+    // In-flight external at index 0 plus three restorations: nothing evictable.
+    WriteQueue q;
+    assert(q.enqueue(47011, 1) == QueueResult::ENQUEUED);
+    assert(q.enqueue(47041, 2, true, false, WriteSource::SAFEGUARD_RESTORE)
+           == QueueResult::ENQUEUED);
+    assert(q.enqueue(47370, 2, true, false, WriteSource::SAFEGUARD_RESTORE)
+           == QueueResult::ENQUEUED);
+    assert(q.enqueue(47371, 2, true, false, WriteSource::SAFEGUARD_RESTORE)
+           == QueueResult::ENQUEUED);
+    assert(q.enqueue(47387, 1, true, true) == QueueResult::DROPPED_FULL);
+    assert(q.size() == 4 && q.front().addr == 47011);
+  }""")
+
+
+def test_cancel_safeguard_restore():
+    _run_restore_body(r"""
+  {
+    WriteQueue q;
+    q.record_known(47011, 0);
+    q.record_known(47041, 0);
+    assert(q.enqueue(47011, 1) == QueueResult::ENQUEUED);
+    assert(q.enqueue(47041, 2, true, false, WriteSource::SAFEGUARD_RESTORE)
+           == QueueResult::ENQUEUED);
+    assert(q.enqueue(47370, 1, true, false, WriteSource::SAFEGUARD_RESTORE)
+           == QueueResult::ENQUEUED);
+    assert(q.size() == 3);
+    // Cancellation removes only the matching restoration; external and other
+    // restorations are untouched.
+    assert(q.cancel_safeguard_restore(47041) == true);
+    assert(q.size() == 2);
+    assert(q.front().addr == 47011);
+    assert(q.front().source == WriteSource::EXTERNAL_WRITE);
+    // No matching restoration: returns false and removes nothing.
+    assert(q.cancel_safeguard_restore(47011) == false);
+    assert(q.cancel_safeguard_restore(48132) == false);
+    assert(q.size() == 2);
+    assert(q.cancel_safeguard_restore(47370) == true);
+    assert(q.size() == 1 && q.front().addr == 47011);
+  }""")

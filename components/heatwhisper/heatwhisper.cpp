@@ -104,7 +104,7 @@ bool HeatWhisperComponent::save_selection(const uint16_t *addrs, uint16_t n, uin
     saved_sel_ = s;
     has_saved_sel_ = true;
   }
-  return true;
+  return prune_safeguards_for_selection_();
 }
 void HeatWhisperComponent::refresh_saved_selection_() {
   HeatWhisperSelection sel{};
@@ -219,8 +219,19 @@ void HeatWhisperComponent::invalidate_control_grant() const {
 
 void HeatWhisperComponent::drain_writes_failed_locked_() {
   while (!writes_.empty()) {
-    write_status_.begin(writes_.front().addr, writes_.front().raw, writes_.front().dedupe);
+    WriteRequest dropped = writes_.front();
     writes_.pop_failed();
+    if (dropped.source == WriteSource::SAFEGUARD_RESTORE) {
+      for (auto &rt : safeguards_) {
+        if (rt.addr != dropped.addr || rt.restore != RestorePhase::QUEUED) continue;
+        rt.restore = RestorePhase::IDLE;
+        rt.restore_delayed = true;
+        rt.restore_retry_since_ms = millis();
+        break;
+      }
+      continue;
+    }
+    write_status_.begin(dropped.addr, dropped.raw, dropped.dedupe);
     write_status_.failed();
   }
 }
@@ -232,6 +243,7 @@ void HeatWhisperComponent::revoke_control_grant() {
     drain_writes_failed_locked_();
   }
   publish_write_diagnostics_();
+  publish_safeguard_diagnostics_();
 }
 
 void HeatWhisperComponent::factory_reset_pairing() {
@@ -344,7 +356,13 @@ bool HeatWhisperComponent::enable_control(const std::string &model, uint8_t prot
     }
     drain_writes_failed_locked_();
   }
+  if (apply_optimizer) {
+    if (!prune_safeguards_for_selection_()) {
+      ESP_LOGW("heatwhisper", "Optimizer preset safeguard prune failed to persist");
+    }
+  }
   publish_write_diagnostics_();
+  publish_safeguard_diagnostics_();
   return true;
 }
 
@@ -365,12 +383,15 @@ bool HeatWhisperComponent::register_write_allowed(uint16_t addr) const {
   return can_write(security_mode(), known, bus_healthy(), meta->rw);
 }
 
-bool HeatWhisperComponent::request_alarm_reset() {
+bool HeatWhisperComponent::request_alarm_reset(QueueResult *result) {
+  auto finish = [&](QueueResult r) {
+    if (result != nullptr) *result = r;
+    return r == QueueResult::ENQUEUED || r == QueueResult::EVICTED_OLDEST;
+  };
   if (security_mode() != SecurityMode::CONTROL || !register_write_allowed(45171)) {
-    return false;
+    return finish(QueueResult::DROPPED_UNAUTHORIZED);
   }
-  queue_write(45171, 1, false);
-  return true;
+  return finish(queue_write(45171, 1, false));
 }
 
 // apply_runtime_mode_: flash override wins over codegen; runs before entities
@@ -518,6 +539,48 @@ void HeatWhisperComponent::create_entities() {
     }
     used_hashes.push_back(hash);
   }
+  auto reserve_safeguard_title = [&](const std::string &base, uint16_t addr) {
+    std::string candidate = base;
+    uint32_t hash = 0;
+    unsigned attempt = 0;
+    for (;;) {
+      hash = fnv1_hash_object_id(candidate.c_str(), candidate.size());
+      bool duplicate = false;
+      for (uint32_t used : used_hashes) {
+        if (used == hash) duplicate = true;
+      }
+      if (!duplicate) break;
+      attempt++;
+      candidate = base + " (" + std::to_string(addr) +
+                  (attempt == 1 ? "" : "-" + std::to_string(attempt)) + ")";
+    }
+    safeguard_entity_names_.push_back(candidate);
+    used_hashes.push_back(hash);
+    return hash;
+  };
+  for (const auto &rt : safeguards_) {
+    const HwMeta *meta = meta_for(rt.addr);
+    if (meta == nullptr) continue;
+    const char *base = base_name_for(rt.addr);
+    if (base == nullptr) base = HW_STRINGS[meta->title_idx];
+    if (base == nullptr) continue;
+
+    uint32_t status_hash = reserve_safeguard_title(std::string(base) + " Safeguard", rt.addr);
+    const std::string &status_title = safeguard_entity_names_.back();
+    auto *status = new esphome::text_sensor::TextSensor();
+    App.register_text_sensor(status, status_title.c_str(), status_hash,
+                             (uint32_t) ENTITY_CATEGORY_DIAGNOSTIC << ENTITY_FIELD_ENTITY_CATEGORY_SHIFT);
+    safeguard_status_sensors_.push_back({rt.addr, status});
+
+    uint32_t reset_hash = reserve_safeguard_title(std::string("Reset ") + base + " Safeguard", rt.addr);
+    const std::string &reset_title = safeguard_entity_names_.back();
+    auto *reset = new HeatWhisperSafeguardResetButton();
+    reset->set_parent(this);
+    reset->set_register(rt.addr);
+    App.register_button(reset, reset_title.c_str(), reset_hash,
+                        (uint32_t) ENTITY_CATEGORY_CONFIG << ENTITY_FIELD_ENTITY_CATEGORY_SHIFT);
+  }
+  publish_safeguard_diagnostics_();
   if (picker_unlock_switch_ == nullptr) {
     picker_unlock_switch_ = new HeatWhisperPickerUnlockSwitch();
     picker_unlock_switch_->set_parent(this);
@@ -554,9 +617,10 @@ void HeatWhisperComponent::setup() {
   if (!model_.empty()) activate_model_(model_);  // codegen pin or NVS override
   load_grant_();
   load_ota_alarm_flag_();
+  refresh_saved_selection_();  // resolve saved selection before safeguard gating
+  load_safeguards_();
   fallback_entities_ = !model_known_;
   create_entities();  // unpinned setup immediately exposes conservative fallback sensors
-  refresh_saved_selection_();
   ensure_polled(45001);  // always poll alarm register for OTA alarm-251 recovery
 #ifdef USE_OTA_STATE_LISTENER
   esphome::ota::get_global_ota_callback()->add_global_state_listener(this);
@@ -567,6 +631,7 @@ void HeatWhisperComponent::loop() {
   capture_loop_thread_();
   process_pending_picker_command_();
   uint32_t loop_now = millis();
+  tick_safeguards_(loop_now);
   {
     HW_STATE_LOCK();
     write_status_.tick(loop_now);
@@ -628,6 +693,9 @@ void HeatWhisperPickerUnlockSwitch::write_state(bool state) {
 }
 void HeatWhisperAlarmResetButton::press_action() {
   if (parent_ != nullptr) parent_->request_alarm_reset();
+}
+void HeatWhisperSafeguardResetButton::press_action() {
+  if (parent_ != nullptr) (void) parent_->safeguard_recovery_action(addr_);
 }
 void HeatWhisperNumber::control(float value) {
   if (parent_ == nullptr) return;
