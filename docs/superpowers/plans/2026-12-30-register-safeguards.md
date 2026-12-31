@@ -49,15 +49,15 @@
 
 - Tasks 1 and 2 are independent and may run in parallel.
 - Task 3 depends on Tasks 1 and 2. Task 4 depends on Task 3. Task 5 depends on Task 4. Task 6 depends on Task 5. Task 7 depends on Tasks 1–6. Task 8 is last.
-- After each implementation task, use `reviewer-spec` for first-pass compliance against this plan and `general` for code-quality review. Resolve findings before starting the next dependent task.
-- Follow the repository escalation ladder: an `impl-local` failure goes to `general`; two failed attempts at the same build/test/review issue in `general` go to `escalate`.
+- After each implementation task, use `general` for first-pass spec compliance against this plan and again for code-quality review. Resolve findings before starting the next dependent task.
+- Choose the model tier from `AGENTS.md` for each dispatch: mechanical for small scoped work, integration for ordinary multi-file work, and architecture for safety-critical work and final review. If the same failure persists after two attempts, move up one model tier.
 - Create an isolated worktree at execution time with `using-git-worktrees`; do not implement in the user's current working tree.
 
 ---
 
 ### Task 1: Pure safeguard policy, templates, parser, and timer
 
-**Agent:** `[agent: escalate]` — safety-critical policy and rollover behavior.
+**Agent:** `[agent: general]` with the architecture model from `AGENTS.md` — safety-critical policy and rollover behavior.
 
 **Files:**
 - Create: `components/heatwhisper/safeguard.h`
@@ -137,7 +137,7 @@ git commit -m "add host-testable register safeguard policy"
 
 ### Task 2: Make write-queue arbitration safeguard-aware
 
-**Agent:** `[agent: escalate]` — safety restoration and EEPROM/write arbitration.
+**Agent:** `[agent: general]` with the architecture model from `AGENTS.md` — safety restoration and EEPROM/write arbitration.
 
 **Files:**
 - Modify: `components/heatwhisper/write_queue.h`
@@ -192,7 +192,7 @@ git commit -m "prioritize safeguard restoration in write queue"
 
 ### Task 3: Persist and validate safeguards; enforce external-write gates
 
-**Agent:** `[agent: escalate]` — NVS, authorization, and fail-closed integration.
+**Agent:** `[agent: general]` with the architecture model from `AGENTS.md` — NVS, authorization, and fail-closed integration.
 
 **Files:**
 - Create: `components/heatwhisper/safeguard.cpp`
@@ -266,7 +266,7 @@ git commit -m "persist safeguards and enforce latched write gates"
 
 ### Task 4: Drive timers, restoration, manual recovery, and HA diagnostics
 
-**Agent:** `[agent: escalate]` — safety-critical runtime state and failure recovery.
+**Agent:** `[agent: general]` with the architecture model from `AGENTS.md` — safety-critical runtime state and failure recovery.
 
 **Files:**
 - Modify: `components/heatwhisper/safeguard.cpp`
@@ -532,14 +532,14 @@ git commit -m "document register safeguard safety semantics"
 
 ### Task 8: Final specification and whole-branch safety review
 
-**Agent:** `[agent: escalate]` — required final whole-branch review for safety-critical behavior.
+**Agent:** `[agent: general]` with the architecture model from `AGENTS.md` — required final whole-branch review for safety-critical behavior.
 
 **Files:**
 - Review only unless a verified finding requires a focused fix and corresponding regression test.
 
 - [ ] **Step 1: Obtain independent specification and quality reviews**
 
-Use `reviewer-spec` to compare the complete diff with the design and this plan, then `escalate` for whole-branch review. Pay particular attention to the five Review Focus classes, queue ownership/coalescing, mutex boundaries, NVS failure handling, dynamic-entity naming collisions, and web-thread dispatch.
+Use `general` with the integration model to compare the complete diff with the design and this plan, then `general` with the architecture model for whole-branch review. Pay particular attention to the five Review Focus classes, queue ownership/coalescing, mutex boundaries, NVS failure handling, dynamic-entity naming collisions, and web-thread dispatch.
 
 - [ ] **Step 2: Reproduce and fix every confirmed finding test-first**
 
