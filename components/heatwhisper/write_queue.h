@@ -9,12 +9,12 @@
 #include <vector>
 namespace esphome {
 namespace heatwhisper {
-enum class WriteSource : uint8_t { EXTERNAL = 0, SAFEGUARD_RESTORE = 1 };
+enum class WriteSource : uint8_t { EXTERNAL_WRITE = 0, SAFEGUARD_RESTORE = 1 };
 struct WriteRequest {
   uint16_t addr;
   int32_t raw;
   bool dedupe{true};
-  WriteSource source{WriteSource::EXTERNAL};
+  WriteSource source{WriteSource::EXTERNAL_WRITE};
 };
 enum class QueueResult : uint8_t {
   ENQUEUED = 0,
@@ -70,7 +70,7 @@ class WriteQueue {
     // Eligible safeguard restorations go first, then ordinary requests; both
     // retain the existing dedupe/cooldown handling.
     for (int pass = 0; pass < 2; pass++) {
-      WriteSource want = (pass == 0) ? WriteSource::SAFEGUARD_RESTORE : WriteSource::EXTERNAL;
+      WriteSource want = (pass == 0) ? WriteSource::SAFEGUARD_RESTORE : WriteSource::EXTERNAL_WRITE;
       for (size_t i = 0; i < pending_.size(); i++) {
         if (pending_[i].source != want) continue;
         if (!pending_[i].dedupe || !is_cooling_down(pending_[i].addr, now_ms)) {
@@ -121,7 +121,7 @@ class WriteQueue {
   }
 
   QueueResult enqueue(uint16_t addr, int32_t raw, bool dedupe = true, bool in_flight = false,
-                      WriteSource source = WriteSource::EXTERNAL) {
+                      WriteSource source = WriteSource::EXTERNAL_WRITE) {
     if (!nibe::is_writable(addr)) return QueueResult::DROPPED_UNWRITABLE;
     const size_t start = (in_flight && !pending_.empty()) ? 1 : 0;
     const bool restore = (source == WriteSource::SAFEGUARD_RESTORE);
@@ -163,7 +163,7 @@ class WriteQueue {
       // Evict the oldest eligible ordinary request; never a restoration or
       // an in-flight entry. Report full when none is evictable.
       for (size_t i = start; i < pending_.size(); i++) {
-        if (pending_[i].source == WriteSource::EXTERNAL) {
+        if (pending_[i].source == WriteSource::EXTERNAL_WRITE) {
           pending_.erase(pending_.begin() + (ptrdiff_t) i);
           evicted = true;
           break;

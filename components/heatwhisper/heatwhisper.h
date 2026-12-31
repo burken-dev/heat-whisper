@@ -279,7 +279,7 @@ class HeatWhisperComponent : public esphome::Component,
   void set_poll_registers(const std::vector<uint16_t> &addrs);
   void ensure_polled(uint16_t addr);
   QueueResult queue_write(uint16_t addr, int32_t raw, bool dedupe = true,
-                          WriteSource source = WriteSource::EXTERNAL) {
+                          WriteSource source = WriteSource::EXTERNAL_WRITE) {
     bool reboot_req = false;
     {
 #ifdef HW_USE_THREAD_DISPATCH
@@ -288,7 +288,7 @@ class HeatWhisperComponent : public esphome::Component,
       reboot_req = model_reboot_required_;
     }
     if (reboot_req) {
-      if (source == WriteSource::EXTERNAL) {
+      if (source == WriteSource::EXTERNAL_WRITE) {
 #ifdef HW_USE_THREAD_DISPATCH
         std::lock_guard<std::mutex> lk(state_mu_);
 #endif
@@ -300,7 +300,7 @@ class HeatWhisperComponent : public esphome::Component,
       return QueueResult::DROPPED_UNAUTHORIZED;
     }
     if (!register_write_allowed(addr)) {
-      if (source == WriteSource::EXTERNAL) {
+      if (source == WriteSource::EXTERNAL_WRITE) {
 #ifdef HW_USE_THREAD_DISPATCH
         std::lock_guard<std::mutex> lk(state_mu_);
 #endif
@@ -311,7 +311,7 @@ class HeatWhisperComponent : public esphome::Component,
       ESP_LOGW("heatwhisper", "Dropping write addr %u: control/model/bus policy rejected it", addr);
       return QueueResult::DROPPED_UNAUTHORIZED;
     }
-    if (source == WriteSource::EXTERNAL && !safeguard_external_write_allowed(addr)) {
+    if (source == WriteSource::EXTERNAL_WRITE && !safeguard_external_write_allowed(addr)) {
       {
 #ifdef HW_USE_THREAD_DISPATCH
         std::lock_guard<std::mutex> lk(state_mu_);
@@ -333,7 +333,7 @@ class HeatWhisperComponent : public esphome::Component,
       }
     }
     if (res == QueueResult::DROPPED_UNWRITABLE) {
-      if (source == WriteSource::EXTERNAL) {
+      if (source == WriteSource::EXTERNAL_WRITE) {
 #ifdef HW_USE_THREAD_DISPATCH
         std::lock_guard<std::mutex> lk(state_mu_);
 #endif
@@ -346,7 +346,7 @@ class HeatWhisperComponent : public esphome::Component,
     } else if (res == QueueResult::SKIPPED_NOOP || res == QueueResult::SKIPPED_DUPE) {
       ESP_LOGD("heatwhisper", "Skipping no-op write addr %u (already %d)", addr, (int) raw);
     } else if (res == QueueResult::CANCELLED) {
-      if (source == WriteSource::EXTERNAL) {
+      if (source == WriteSource::EXTERNAL_WRITE) {
 #ifdef HW_USE_THREAD_DISPATCH
         std::lock_guard<std::mutex> lk(state_mu_);
 #endif
@@ -357,7 +357,7 @@ class HeatWhisperComponent : public esphome::Component,
     } else if (res == QueueResult::COALESCED) {
       ESP_LOGD("heatwhisper", "Coalesced pending write addr %u -> %d", addr, (int) raw);
     } else if (res == QueueResult::DROPPED_FULL) {
-      if (source == WriteSource::EXTERNAL) {
+      if (source == WriteSource::EXTERNAL_WRITE) {
 #ifdef HW_USE_THREAD_DISPATCH
         std::lock_guard<std::mutex> lk(state_mu_);
 #endif

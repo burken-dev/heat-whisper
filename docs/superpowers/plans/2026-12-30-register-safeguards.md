@@ -146,10 +146,10 @@ git commit -m "add host-testable register safeguard policy"
 **Interfaces:**
 - Consumes: Task 1 has no runtime dependency here; this task remains independently compilable.
 - Produces:
-  - `enum class WriteSource : uint8_t { EXTERNAL = 0, SAFEGUARD_RESTORE = 1 };`
-  - `WriteRequest::source`, defaulting to `EXTERNAL`.
+  - `enum class WriteSource : uint8_t { EXTERNAL_WRITE = 0, SAFEGUARD_RESTORE = 1 };`
+  - `WriteRequest::source`, defaulting to `EXTERNAL_WRITE`.
   - `QueueResult::{DROPPED_FULL, DROPPED_UNAUTHORIZED, DROPPED_LATCHED}`. Task 2 tests `DROPPED_FULL`; Task 3 tests the two authorization results.
-  - `WriteQueue::enqueue(..., bool in_flight = false, WriteSource source = EXTERNAL)` with existing arguments source-compatible.
+  - `WriteQueue::enqueue(..., bool in_flight = false, WriteSource source = EXTERNAL_WRITE)` with existing arguments source-compatible.
   - `bool cancel_safeguard_restore(uint16_t addr)` removing queued, non-transmitted restoration requests for that address.
   - Task 3 will call `queue_write(addr, raw, dedupe, source)` and inspect `WriteRequest::source` on transmission.
 
@@ -206,7 +206,7 @@ git commit -m "prioritize safeguard restoration in write queue"
 - Consumes: all Task 1 public types; Task 2 `WriteSource`, `QueueResult::{DROPPED_FULL, DROPPED_UNAUTHORIZED, DROPPED_LATCHED}`, and request origin.
 - Produces:
   - `inline constexpr uint32_t HW_SAFEGUARD_TYPE = 0x68777367UL;` with a static comment identifying `"hwsg"`.
-  - `QueueResult queue_write(uint16_t addr, int32_t raw, bool dedupe = true, WriteSource source = WriteSource::EXTERNAL)`; existing callers may ignore the return.
+  - `QueueResult queue_write(uint16_t addr, int32_t raw, bool dedupe = true, WriteSource source = WriteSource::EXTERNAL_WRITE)`; existing callers may ignore the return.
   - `bool safeguard_fallback_allowed(uint16_t addr, int32_t raw) const`.
   - `bool save_safeguards(const SafeguardConfig *entries, uint16_t count)` for picker use; count 0 clears all entries and permits `entries == nullptr`, otherwise the pointer must reference `count` entries.
   - `bool safeguard_external_write_allowed(uint16_t addr) const` for queue-entry and pre-TX checks.

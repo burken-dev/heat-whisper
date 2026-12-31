@@ -318,7 +318,7 @@ def test_restore_has_ready_priority_and_normal_cooldown():
     assert(w.source == WriteSource::SAFEGUARD_RESTORE);
     assert(q.size() == 1 && q.front().addr == 48132);
     assert(q.pop_ready(10000, &w));
-    assert(w.addr == 48132 && w.source == WriteSource::EXTERNAL);
+    assert(w.addr == 48132 && w.source == WriteSource::EXTERNAL_WRITE);
     assert(q.empty());
     // Same-register restoration still waits out the 60s cooldown.
     assert(q.enqueue(47011, 1, true, false, WriteSource::SAFEGUARD_RESTORE)
@@ -336,7 +336,7 @@ def test_restore_duplicate_marks_existing_request():
   {
     WriteQueue q;
     assert(q.enqueue(47011, 2) == QueueResult::ENQUEUED);
-    assert(q.front().source == WriteSource::EXTERNAL);
+    assert(q.front().source == WriteSource::EXTERNAL_WRITE);
     // A duplicate restoration with the same value upgrades the pending origin
     // so transmission hooks see SAFEGUARD_RESTORE.
     assert(q.enqueue(47011, 2, true, false, WriteSource::SAFEGUARD_RESTORE)
@@ -395,7 +395,7 @@ def test_cancel_safeguard_restore():
     assert(q.cancel_safeguard_restore(47041) == true);
     assert(q.size() == 2);
     assert(q.front().addr == 47011);
-    assert(q.front().source == WriteSource::EXTERNAL);
+    assert(q.front().source == WriteSource::EXTERNAL_WRITE);
     // No matching restoration: returns false and removes nothing.
     assert(q.cancel_safeguard_restore(47011) == false);
     assert(q.cancel_safeguard_restore(48132) == false);
