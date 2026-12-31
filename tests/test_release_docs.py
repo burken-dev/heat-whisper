@@ -53,8 +53,11 @@ def test_issue_and_pr_templates_exist_and_parse():
 
 def test_release_docs_document_register_safeguards():
     readme = _read("README.md")
-    assert "### Register safeguards" in readme
-    lower = readme.lower()
+    start = readme.index("### Register safeguards")
+    end = readme.find("\n---", start)
+    assert end != -1, "README safeguards section is not delimited"
+    section = readme[start:end]
+    lower = section.lower()
     for phrase in (
         "continuous actual-value timing",
         "timeout is required",
@@ -72,7 +75,7 @@ def test_release_docs_document_register_safeguards():
         "does not replace the heat pump's built-in protections",
         "not a certified safety controller",
     ):
-        assert phrase in lower, f"README missing safeguard phrase {phrase!r}"
+        assert phrase in lower, f"README safeguards section missing phrase {phrase!r}"
     for addr, fallback in (
         ("47011", "0"),
         ("47041", "1"),
@@ -81,8 +84,8 @@ def test_release_docs_document_register_safeguards():
         ("47387", "1"),
         ("48132", "0"),
     ):
-        assert f"| `{addr}` | `{fallback}` |" in readme, f"README missing template {addr}:{fallback}"
-    assert "`43005`" in readme and "excluded" in lower
+        assert f"| `{addr}` | `{fallback}` |" in section, f"README missing template {addr}:{fallback}"
+    assert "`43005`" in section and "excluded" in lower
 
 
 def test_hil_checklist_documents_register_safeguards():
@@ -95,10 +98,19 @@ def test_hil_checklist_documents_register_safeguards():
         "non-critical test window",
         "early on readback",
         "repeated off",
+        "60-second per-register cooldown",
+        "restoration never bypasses it",
+        "latched: restore queued",
+        "up to ~60s delay",
         "reboot retains the latch",
+        "restart/reflash",
         "reset requires confirmed on",
         "rs485 loss",
+        "inside the timeout window",
+        "after step 8's confirmed on readback",
         "restart while off latches",
+        "fresh latch cycle",
+        "step 9's boot-latch",
         "template activation cannot alter read-only permission",
         "eeprom/write-count",
         "restore normal user settings",
@@ -108,7 +120,8 @@ def test_hil_checklist_documents_register_safeguards():
 
 def test_changelog_documents_register_safeguards_without_claiming_hil():
     text = _read("CHANGELOG.md")
-    unreleased = text.split("## [Unreleased]", 1)[1]
+    assert "## [Unreleased]" in text
+    unreleased = text.split("## [Unreleased]", 1)[1].split("\n## [", 1)[0]
     lower = unreleased.lower()
     assert "register safeguard" in lower
     assert "hardware-in-loop verification remains pending" in lower
