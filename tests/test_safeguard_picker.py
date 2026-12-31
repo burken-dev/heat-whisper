@@ -814,3 +814,84 @@ def test_safeguard_picker_source_contracts():
     for needle in ("safeguard_template_for", "safeguard_status_text", "sg_template",
                    "picker_esc_(pending_, opts)"):
         assert needle in lj, f"missing JSON safeguard contract: {needle}"
+
+
+def test_safeguard_picker_ui_contract():
+    html = open(os.path.join(COMP, "picker.html"), encoding="utf-8").read()
+    script = html.split("<script>", 1)[1]
+
+    # Separate Safeguards card with activation, fallback editor, empty required
+    # timeout in minutes, save/remove, and per-register recovery actions.
+    assert 'id="sgcard"' in html and "Register Safeguards" in html
+    for needle in ('id="sgsave"', 'id="sglist"', 'id="sgdirty"', 'id="sgnote"',
+                   'name="sg_timeout"', 'min=1', 'max=43200', 'step=1',
+                   'required', 'placeholder="minutes"'):
+        assert needle in html, f"missing safeguard UI element: {needle}"
+    for needle in ('class=a', 'class=f', 'class=t', 'class=m', 'class=c'):
+        assert needle in script, f"missing safeguard control: {needle}"
+    assert "/heatwhisper/safeguards/save" in script
+    assert "/heatwhisper/safeguards/reset" in script
+    assert "safeguards='+encodeURIComponent" in script
+    assert ".timeout/60:''" in script
+
+    # Template activation prefills only the fallback, never the timeout.
+    prefill = script.split("function sgPrefill", 1)[1].split("function ", 1)[0]
+    assert "sg_template" in prefill
+    assert "timeout" not in prefill and "sg_timeout" not in prefill
+
+    # Number conversion by factor, raw select option values, switch 0/1.
+    fbraw = script.split("function fbRaw", 1)[1].split("function ", 1)[0]
+    assert "r.f||1" in fbraw and "checked?1:0" in fbraw and "Math.round" in fbraw
+    assert ".fallback/" in script
+    assert "r.opts.split(';')" in script and "<select class=f>" in script
+    assert '<option value="' in script and "selected" in script
+    assert "r.kind==='switch'" in script and ">0/1" in script
+
+    # Eligibility uses the saved selection, not unsaved register edits.
+    elig = script.split("function sgEligible", 1)[1].split("function ", 1)[0]
+    assert "r.tier>0" in elig and ".split(',').includes" in elig
+    assert ".en" not in elig and ".ro" not in elig
+    render = script.split("function renderSg", 1)[1].split("function ", 1)[0]
+    assert "sgEligible(r)" in render
+
+    # Dirty tracking and refresh preservation are separate from selection edits.
+    assert "sgDirty" in script and "Unsaved safeguard changes" in script
+    assert "Save/restart the register selection first." in script
+    assert "&&sgDirty))renderSg()" in script
+    assert "sgDirty=false;renderSg()" in script
+    assert "setInterval" not in html
+    assert "disabled=!t" in script
+
+    # Explicit required copy on readbacks, expiry, restart, and boot fail-closed.
+    for needle in (
+        "Only fallback readbacks reset the timer; repeated unsafe values never extend it.",
+        "Expiry blocks all external writes.",
+        "Restart does not clear a latch.",
+        "Boot with an unknown non-fallback value latches.",
+        "Safeguards never select a register, enable CONTROL, or clear Read-only.",
+    ):
+        assert needle in html, f"missing safeguard copy: {needle}"
+
+    # Safeguard controls never toggle register selection or read-only.
+    change = script.split("SGL.oninput", 1)[1].split("if(SGS)", 1)[0]
+    assert ".en=" not in change and ".ro=" not in change
+    assert ".en=" not in render and ".ro=" not in render
+
+    # Latched removal and read-only pruning require confirmation.
+    save_sg = script.split("function saveSg", 1)[1].split("function ", 1)[0]
+    assert "latched" in save_sg and "confirm(" in save_sg
+    prune_msg = "Saving selection prunes safeguards (latched lose latch) via Read-only/unselected:"
+    assert prune_msg in script
+    before, after = script.split("Saving selection prunes safeguards", 1)
+    prune = before[-300:] + after[:300]
+    assert "confirm(" in prune and ".latched" in prune
+
+    # Complete desired CSV, recovery based on returned text, refresh after.
+    csv = script.split("function sgCsv", 1)[1].split("function ", 1)[0]
+    assert "*60" in csv and "join(',')" in csv and "SGL.children" in csv
+    reset = script.split("function resetSg", 1)[1].split("SGL.oninput", 1)[0]
+    assert "Recovery: '+" in reset.replace(" +", "+")
+    assert "sgPost('/heatwhisper/safeguards/reset'" in reset
+    assert "loadStatus(true)" in script
+    assert ".remaining?" in script
+    assert "setInterval" not in html

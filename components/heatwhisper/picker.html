@@ -1,44 +1,6 @@
 <!doctype html><html><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1"><title>HeatWhisper registers</title>
-<style>
-:root{--bg:#f6f7f9;--card:#fff;--fg:#1c2430;--mut:#5b6676;--bdr:#d8dee6;--acc:#1456a0;--ok-bg:#eef6ee;--ok-fg:#1f5e24;--warn-bg:#fff8e1;--warn-bdr:#d39e00;--hi-bg:#fdeaea;--hi-bdr:#c62828;--b0-bg:#eef4ee;--b0-fg:#2b6a2b;--b1-bg:#e6f0ff;--b1-fg:#1456a0;--b2-bg:#fff3cd;--b2-fg:#856404;--b3-bg:#fde2e2;--b3-fg:#a01414;--in-bg:#fff;--bar-bg:rgba(255,255,255,.96)}
-@media(prefers-color-scheme:dark){:root{--bg:#12161c;--card:#1a2029;--fg:#e6ebf2;--mut:#9aa5b5;--bdr:#2c3543;--acc:#5fa4ff;--ok-bg:#182b1b;--ok-fg:#8ad492;--warn-bg:#2c2510;--warn-bdr:#c99700;--hi-bg:#33181a;--hi-bdr:#e05252;--b0-bg:#1a2d1c;--b0-fg:#8ad492;--b1-bg:#172842;--b1-fg:#86b7ff;--b2-bg:#332a10;--b2-fg:#f0c659;--b3-bg:#381b1e;--b3-fg:#ff8a8a;--in-bg:#12161c;--bar-bg:rgba(26,32,41,.96)}}
-*{box-sizing:border-box}
-body{font-family:system-ui,-apple-system,sans-serif;background:var(--bg);color:var(--fg);max-width:66em;margin:0 auto;padding:1em .75em 5.5em}
-h1{font-size:1.35em;margin:0}
-.top{display:flex;flex-wrap:wrap;gap:.6em;justify-content:space-between;align-items:center;margin-bottom:.6em}
-.k{color:var(--mut);font-size:.84em}
-.card{background:var(--card);border:1px solid var(--bdr);border-radius:8px;padding:.75em .9em;margin:.65em 0}
-.steps{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:.45em;margin:.65em 0}
-.step{background:var(--card);border:1px solid var(--bdr);border-radius:6px;padding:.45em .6em;font-size:.84em;color:var(--mut)}
-.step.act{border-color:var(--acc);color:var(--fg);font-weight:600}
-.step.done{background:var(--ok-bg);border-color:var(--ok-fg);color:var(--ok-fg)}
-#secbanner{background:var(--b1-bg);border-left:4px solid var(--acc);border-radius:4px;padding:.55em .75em;margin:.6em 0;font-size:.9em}
-#secbanner.locked{background:var(--warn-bg);border-left-color:var(--warn-bdr)}
-#mbanner{display:none;background:var(--warn-bg);border-left:4px solid var(--warn-bdr);border-radius:4px;padding:.55em .75em;margin:.6em 0;font-size:.9em}
-#warn{display:none;background:var(--warn-bg);border-left:4px solid var(--warn-bdr);border-radius:4px;padding:.55em .75em;margin:.6em 0;font-size:.88em}
-#warn.hi{background:var(--hi-bg);border-left-color:var(--hi-bdr)}
-.row{display:flex;flex-wrap:wrap;gap:.5em;align-items:center}
-.presets{display:flex;flex-wrap:wrap;gap:.45em;margin-bottom:.55em}
-input,select,button{font:inherit;padding:.36em .6em;border:1px solid var(--bdr);border-radius:5px;background:var(--in-bg);color:var(--fg)}
-button{cursor:pointer;font-weight:500}
-button.pri{background:var(--acc);border-color:var(--acc);color:#fff}
-button:disabled,input:disabled,select:disabled{opacity:.52;cursor:not-allowed}
-ul#list{margin:.5em 0 0;padding:0}
-#list li{list-style:none;padding:.38em .2em;border-bottom:1px solid var(--bdr);display:flex;flex-wrap:wrap;align-items:center;gap:.35em}
-#list li:last-child{border-bottom:none}
-.b{display:inline-block;padding:.08em .4em;border-radius:4px;font-size:.74em;font-weight:600;vertical-align:middle}
-.b0{background:var(--b0-bg);color:var(--b0-fg)}.b1{background:var(--b1-bg);color:var(--b1-fg)}.b2{background:var(--b2-bg);color:var(--b2-fg)}.b3{background:var(--b3-bg);color:var(--b3-fg)}.bu{border:1px solid var(--b3-fg);color:var(--b3-fg);background:transparent}
-.rng{color:var(--mut);font-size:.82em;margin-left:.2em}
-.ro{margin-left:auto;font-size:.85em;color:var(--mut);white-space:nowrap}
-.rw-warn{color:var(--b3-fg);font-size:.8em;width:100%}
-#otabox{border-top:1px solid var(--bdr);margin-top:.7em;padding-top:.65em}
-details summary{cursor:pointer;font-weight:600;padding:.2em 0}
-#savebar{position:sticky;bottom:0;z-index:10;background:var(--bar-bg);backdrop-filter:blur(4px);border:1px solid var(--bdr);border-radius:8px;padding:.6em .85em;margin-top:.8em;display:flex;flex-wrap:wrap;gap:.6em;align-items:center;box-shadow:0 -2px 10px rgba(0,0,0,.08)}
-#bcount.over{color:var(--b3-fg);font-weight:700}
-#dirty{display:none;background:var(--warn-bg);color:var(--b2-fg);border:1px solid var(--warn-bdr);border-radius:4px;padding:.1em .45em;font-size:.78em;font-weight:600}
-@media(max-width:640px){.steps{grid-template-columns:1fr}.ro{margin-left:0}#q{width:100%}}
-</style></head><body>
+<style>:root{--a:#f6f7f9;--b:#fff;--c:#1c2430;--d:#5b6676;--e:#d8dee6;--f:#1456a0;--g:#eef6ee;--h:#1f5e24;--i:#fff8e1;--j:#d39e00;--k:#fdeaea;--l:#c62828;--m:#eef4ee;--n:#2b6a2b;--o:#e6f0ff;--p:#1456a0;--q:#fff3cd;--r:#856404;--s:#fde2e2;--t:#a01414;--u:#fff;--v:rgba(255,255,255,.96)}@media(prefers-color-scheme:dark){:root{--a:#12161c;--b:#1a2029;--c:#e6ebf2;--d:#9aa5b5;--e:#2c3543;--f:#5fa4ff;--g:#182b1b;--h:#8ad492;--i:#2c2510;--j:#c99700;--k:#33181a;--l:#e05252;--m:#1a2d1c;--n:#8ad492;--o:#172842;--p:#86b7ff;--q:#332a10;--r:#f0c659;--s:#381b1e;--t:#ff8a8a;--u:#12161c;--v:rgba(26,32,41,.96)}}*{box-sizing:border-box}body{font-family:system-ui,sans-serif;background:var(--a);color:var(--c);max-width:66em;margin:0 auto;padding:1em .75em 5.5em}h1{font-size:1.35em;margin:0}.presets,.row,.top{display:flex;flex-wrap:wrap;gap:.5em;align-items:center}.top{justify-content:space-between;margin-bottom:.6em}.presets{gap:.45em;margin-bottom:.55em}.k{color:var(--d);font-size:.84em}.card,.step{background:var(--b);border:1px solid var(--e);border-radius:8px}.card{padding:.75em .9em;margin:.65em 0}.steps{display:grid;grid-template-columns:repeat(3,1fr);gap:.45em;margin:.65em 0}.step{border-radius:6px;padding:.45em .6em;font-size:.84em;color:var(--d)}.step.act{border-color:var(--f);color:var(--c);font-weight:600}.step.done{background:var(--g);border-color:var(--h);color:var(--h)}#mbanner,#secbanner,#warn{background:var(--i);border-left:4px solid var(--j);border-radius:4px;padding:.55em .75em;margin:.6em 0;font-size:.9em}#secbanner{background:var(--o);border-left-color:var(--f)}#secbanner.locked{background:var(--i);border-left-color:var(--j)}#mbanner,#warn{display:none}#warn.hi{background:var(--k);border-left-color:var(--l)}button,input,select{font:inherit;padding:.36em .6em;border:1px solid var(--e);border-radius:5px;background:var(--u);color:var(--c)}button{cursor:pointer;font-weight:500}button.pri{background:var(--f);border-color:var(--f);color:#fff}button:disabled,input:disabled,select:disabled{opacity:.52;cursor:not-allowed}#list{margin:.5em 0 0;padding:0}#list li{list-style:none;padding:.38em .2em;border-bottom:1px solid var(--e);display:flex;flex-wrap:wrap;align-items:center;gap:.35em}#list li:last-child{border-bottom:none}.b{display:inline-block;padding:.08em .4em;border-radius:4px;font-size:.74em;font-weight:600;vertical-align:middle}.b0{background:var(--m);color:var(--n)}.b1{background:var(--o);color:var(--p)}.b2{background:var(--q);color:var(--r)}.b3{background:var(--s);color:var(--t)}.bu{border:1px solid var(--t);color:var(--t);background:0 0}.rng{color:var(--d);font-size:.82em;margin-left:.2em}.ro{margin-left:auto;font-size:.85em;color:var(--d);white-space:nowrap}.rw-warn{color:var(--t);font-size:.8em;width:100%}#savebar{position:sticky;bottom:0;z-index:10;background:var(--v);border:1px solid var(--e);border-radius:8px;padding:.6em .85em;margin-top:.8em;display:flex;flex-wrap:wrap;gap:.6em;align-items:center}#bcount.over{color:var(--t);font-weight:700}#dirty{display:none;background:var(--i);color:var(--r);border:1px solid var(--j);border-radius:4px;padding:.1em .45em;font-size:.78em;font-weight:600}@media(max-width:640px){.steps{grid-template-columns:1fr}.ro{margin-left:0}}</style></head><body>
 <div class="top"><div><h1>HeatWhisper register picker</h1><div id="note" class="k">Loading&hellip;</div></div>
 <div class="row"><button id="refbtn" type="button">Refresh status</button><span id="refmsg" class="k"></span></div></div>
 <div class="steps" id="steps"><div class="step" id="st1">1. Unlock in HA</div><div class="step" id="st2">2. Configure / Enable Control</div><div class="step" id="st3">3. Restart HeatWhisper in HA</div></div>
@@ -52,7 +14,7 @@ details summary{cursor:pointer;font-weight:600;padding:.2em 0}
 <div id="ctlmsg" class="k"></div></div>
 <div class="card">
 <div class="presets"><button id="predef" type="button">Defaults (17 sensors)</button><button id="preopt" type="button">Smart Optimizer Essentials</button></div>
-<div id="ronote" class="k" style="display:none">Writable needs control — enable Heat Pump Control above, then restart, to edit Read-only checkboxes.</div>
+<div id="ronote" class="k" style="display:none">Writable needs control — Enable Heat Pump Control, then restart, to edit Read-only.</div>
 <div class="row"><input id="q" placeholder="Filter by address or name&hellip;" size="28">
 <select id="tf"><option value="-1">All tiers</option><option value="0">Read-only sensors</option><option value="1">Standard controls</option><option value="2">Advanced / installer</option><option value="3">High risk</option></select>
 <label><input type="checkbox" id="eo"> enabled only</label>
@@ -61,247 +23,16 @@ details summary{cursor:pointer;font-weight:600;padding:.2em 0}
 <ul id="list"></ul>
 <div id="warn"></div>
 </div>
+<div id="sgcard" class="card"><strong>Register Safeguards</strong> <span id="sgmsg" class="k"></span>
+<p class="k">Only fallback readbacks reset the timer; repeated unsafe values never extend it. Expiry blocks all external writes. Restart does not clear a latch. Boot with an unknown non-fallback value latches. Safeguards never select a register, enable CONTROL, or clear Read-only.</p>
+<div id="sgnote" class="k"></div><div id="sglist"></div>
+<div class="row"><button id="sgsave" class="pri" type="button">Save safeguards</button><span id="sgdirty" class="k"></span></div></div>
 <details id="maint" class="card"><summary>Device &amp; Maintenance</summary>
 <p class="row">Pump model: <select id="nm"></select> <button id="nmgo" type="button">Set model</button> <button id="nmauto" type="button">Autodetect</button> <span id="nmmsg" class="k"></span></p>
-<p class="k">Pump menu 5.2 (5.2.4 on F1345/F1355/SMO 40/VVM; fw &gt;3000): Modbus ON, unconnected RMU OFF (physical RMU 40 can remain active alongside 0x20). <span id="rmumsg"></span></p>
+<p class="k">Modbus 5.2/5.2.4: ON, unconnected RMU OFF (RMU 40 may stay with 0x20). <span id="rmumsg"></span></p>
 <p><button id="rst" type="button">Reset pump alarm (45171)</button> <span id="rstmsg" class="k"></span></p>
 <div id="otabox" style="display:none"><strong>Custom Firmware Upload (.ota.bin)</strong> <span id="otastate" class="k"></span>
 <p class="row"><input type="file" id="otafile" accept=".bin"> <button id="otago" type="button">Upload firmware</button> <span id="otamsg" class="k"></span></p></div>
 </details>
 <div id="savebar"><strong id="bcount">0 / 50 selected</strong><span id="dirty">Unsaved changes</span><button id="save" class="pri" type="button">Save selection</button><span id="msg" class="k"></span></div>
-<script>
-const $=id=>document.getElementById(id);
-const Q=$('q'),E=$('eo'),L=$('list'),C=$('count'),N=$('note'),M=$('msg'),S=$('save'),
-TF=$('tf'),ADV=$('adv'),W=$('warn'),SB=$('secbanner'),CS=$('ctlstate'),CEW=$('ctlenwrap'),
-CDW=$('ctldiswrap'),CC=$('ctlchk'),CG=$('ctlgo'),CGO=$('ctlopt'),CO=$('ctloff'),CM=$('ctlmsg'),
-OB=$('otabox'),OS=$('otastate'),OF=$('otafile'),OG=$('otago'),OM=$('otamsg'),
-BAN=$('mbanner'),
-RN=$('rmumsg'),NM=$('nm'),NMG=$('nmgo'),NMA=$('nmauto'),NMM=$('nmmsg'),
-RST=$('rst'),RSTM=$('rstmsg'),MAINT=$('maint'),BC=$('bcount'),DIRTY=$('dirty'),
-RB=$('refbtn'),RM=$('refmsg'),PD=$('predef'),PO=$('preopt'),
-ST1=$('st1'),ST2=$('st2'),ST3=$('st3'),RNO=$('ronote');
-const TL=['Read-only','Control','Installer','High Risk'];
-const DEFS=[40004,40008,40012,40013,40014,40033,43005,43009,43084,43086,45001,47011,47041,47370,47371,47387,48132];
-const OPT=new Set([47011,47041,47370,47371,47387,48132]);
-const HDRS={'Content-Type':'application/x-www-form-urlencoded','X-HeatWhisper-Request':'1'};
-let regs=[],regMap=new Map(),curMeta=null,savedSnap='',needsRestart=false,qTimer=null;
-function esc(s){return String(s).replace(/[&<>]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;'}[c]));}
-function fmtN(v,f){return f>1?Number((v/f).toFixed(2)):v;}
-function snapSel(){return regs.filter(r=>r.en).map(r=>r.a+(r.tier>0&&r.ro?':r':'')).join(',');}
-function isDirty(){return snapSel()!==savedSnap;}
-function updateSteps(){
-  const j=curMeta||{};
-  const unlocked=!!j.picker_unlocked;
-  const restart=needsRestart||!!j.control_pending_reboot||!!j.reboot_required;
-  ST1.className='step '+(unlocked?'done':'act');
-  ST2.className='step '+(unlocked?(restart?'done':'act'):'');
-  ST3.className='step '+(restart?'act':'');
-}
-function updateBar(){
-  let enN=0;
-  for(const r of regs)if(r.en)enN++;
-  BC.textContent=enN+' / 50 selected';
-  BC.className=enN>50?'over':'';
-  DIRTY.style.display=isDirty()?'inline-block':'none';
-  if(S)S.disabled=!(curMeta&&curMeta.picker_unlocked)||enN>50;
-  return enN;
-}
-function updateWarn(){
-  const w=regs.filter(r=>r.en&&r.tier>0&&!r.ro);
-  const hr=w.filter(r=>r.tier===3),un=w.filter(r=>r.uncl),ad=w.filter(r=>r.tier===2&&!r.uncl);
-  if(!hr.length&&!un.length&&!ad.length){W.style.display='none';W.textContent='';W.className='';return;}
-  W.style.display='block';
-  W.className=(hr.length||un.length)?'hi':'';
-  const p=[];
-  if(hr.length)p.push(hr.length+' High Risk');
-  if(un.length)p.push(un.length+' No-range (unclamped)');
-  if(ad.length)p.push(ad.length+' Installer');
-  W.textContent='Writable risk notice: '+p.join(', ')+' enabled as writable. Misuse can damage the heat pump or heating system. Check "Read-only (sensor)" on any row to monitor safely without write access.';
-}
-function roHtml(r){
-  if(!(r.en&&r.tier>0))return '';
-  const ctrlActive=curMeta&&curMeta.security_mode==='control';
-  const dis=ctrlActive?'':' disabled title="Writable needs control — enable Heat Pump Control first"';
-  return '<label class="ro"><input type="checkbox" class="roc" data-a="'+r.a+'"'+(r.ro?' checked':'')+dis+'> Read-only (sensor)</label>'+(r.uncl&&!r.ro?'<span class="rw-warn">(writable: no catalog range, uses integer bounds)</span>':'');
-}
-function rowHtml(r){
-  const eff=(r.tier===0||r.ro)?'sensor':r.kind;
-  const f=r.f||1;
-  const rng=(r.min!==undefined&&r.max!==undefined)?'<span class="rng">['+fmtN(r.min,f)+'..'+fmtN(r.max,f)+']</span>':'';
-  const bu=r.uncl?' <span class="b bu">No range</span>':'';
-  return '<li data-a="'+r.a+'"><label><input type="checkbox" class="enc" data-a="'+r.a+'"'+(r.en?' checked':'')+'> <strong>'+r.a+'</strong> '+esc(r.t)+' <span class="k">'+esc(r.u)+rng+' <span class="effk">'+eff+'</span></span><span class="b b'+r.tier+'">'+TL[r.tier]+'</span>'+bu+'</label><span class="rowrap">'+roHtml(r)+'</span></li>';
-}
-function render(){
-  const qt=Q.value.trim(),q=qt.toLowerCase(),eo=E.checked,adv=ADV.checked,tf=Number(TF.value);
-  const exact=/^\d{4,5}$/.test(qt);
-  let n=0,hid=0;
-  const rows=[];
-  for(const r of regs){
-    const isAdv=r.tier>=2;
-    const exactAddr=exact&&String(r.a)===qt;
-    if(isAdv&&!adv&&!r.en&&!exactAddr)hid++;
-    if(eo&&!r.en)continue;
-    if(!adv&&isAdv&&!r.en&&!exactAddr)continue;
-    if(tf>=0&&r.tier!==tf)continue;
-    if(q&&!r.t.toLowerCase().includes(q)&&!String(r.a).includes(q))continue;
-    n++;
-    rows.push(rowHtml(r));
-  }
-  L.innerHTML=rows.join('');
-  updateBar();
-  C.textContent=n+'/'+regs.length+' shown'+(!adv&&hid?' ('+hid+' installer/high-risk hidden)':'');
-  updateWarn();
-}
-function fmtList(arr){const m=arr.slice(0,12).map(r=>'  - '+r.a+' '+r.t);if(arr.length>12)m.push('  ...and '+(arr.length-12)+' more');return m.join('\n');}
-function applyStatus(j,preserveEdits){
-  curMeta=j;
-  const keep=preserveEdits&&regs.length&&isDirty();
-  if(!keep){
-    regs=(j.addrs||[]).map(r=>Object.assign({},r,{en:!!r.en,ro:!!r.ro,uncl:!!r.uncl}));
-    regMap=new Map();
-    for(const r of regs)regMap.set(r.a,r);
-    savedSnap=snapSel();
-  }
-  N.textContent=(j.model==null?'Waiting for pump announcement — showing defaults.':'Model: '+j.model+' ('+(j.proto||'nibe')+')')+(j.reboot_required?' — model changed; reboot required. Showing the frozen active model.':'');
-  const sm=(j.security_mode||'unclaimed').toUpperCase(),unlocked=!!j.picker_unlocked;
-  SB.className=unlocked?'':'locked';
-  if(sm==='UNCLAIMED'){SB.textContent='UNCLAIMED — add HeatWhisper in Home Assistant to provision API encryption, then turn ON "Unlock Register Picker" to make changes.';}
-  else if(!unlocked){SB.textContent=sm+' (locked) — turn ON "Unlock Register Picker" in Home Assistant to edit registers, change mode, or enable control (auto-locks after 15 min).';}
-  else{SB.textContent=sm+' (unlocked for configuration) · Bus: '+(j.bus_healthy?'healthy':'stale')+' · Last write: '+(j.write_status||'none');}
-  for(const b of [NMG,NMA,RST,CG,CGO,CO]){if(b)b.disabled=!unlocked;}
-  if(j.ota_upload_supported){
-    OB.style.display='block';
-    const otaOpen=!!j.ota_upload_unlocked;
-    if(OG)OG.disabled=!otaOpen;
-    if(OF)OF.disabled=!otaOpen;
-    OS.textContent=otaOpen?'(UNLOCKED for 5 min — one-shot auto-locks after upload)':'(locked — turn ON "Unlock Firmware Upload" in Home Assistant for 5 min)';
-  }else{OB.style.display='none';}
-  if(j.security_mode==='control'||j.control_pending_reboot){
-    CEW.style.display='none';CDW.style.display='block';
-    CS.textContent=j.control_pending_reboot?'(saved — press Restart HeatWhisper in Home Assistant to activate)':'(ACTIVE)';
-  }else{
-    CEW.style.display='block';CDW.style.display='none';
-    CS.textContent=j.security_mode==='claimed'?'(read-only until enabled)':'(unclaimed — add in Home Assistant first)';
-  }
-  if(RNO){const ca=j.security_mode==='control';RNO.style.display=ca?'none':'block';}
-  if(PO)PO.disabled=!(j.security_mode==='control');
-  if(NM){NM.innerHTML=(j.models||[]).map(m=>'<option'+(m.m===(j.model||'F750')?' selected':'')+'>'+esc(m.m)+'</option>').join('');}
-  if(j.reboot_required){BAN.style.display='block';BAN.textContent='Pump model changed after startup. Existing entities and picker rows remain on the frozen active model; reboot to rebuild for the new model.';}
-  else{BAN.style.display='none';BAN.textContent='';}
-  if(j.ota_upload_unlocked||j.reboot_required)MAINT.open=true;
-  RN.textContent=j.modbus40_seen==1||j.modbus40_seen=='1'?'Pump is polling MODBUS40 (0x20) — reads/writes live.':'Pump has not polled 0x20 yet — enable Modbus in 5.2/5.2.4 (unconnected RMU OFF), then reboot.';
-  updateSteps();
-  if(!keep){render();}else{updateBar();}
-  if(preserveEdits)RM.textContent=keep?'Status refreshed (unsaved edits preserved).':'Status refreshed.';
-}
-function loadStatus(preserveEdits){
-  if(preserveEdits)RM.textContent='Refreshing…';
-  fetch('?format=json').then(r=>r.json()).then(j=>applyStatus(j,preserveEdits)).catch(e=>{if(preserveEdits)RM.textContent='Refresh failed: '+e;});
-}
-L.onchange=e=>{
-  const t=e.target;if(!t||!t.dataset||!t.dataset.a)return;
-  const r=regMap.get(Number(t.dataset.a));if(!r)return;
-  if(t.classList.contains('enc')){
-    const was=r.en;r.en=t.checked;if(!was&&r.en&&r.tier>0)r.ro=!(curMeta&&curMeta.security_mode==='control')||!!r.uncl;
-  }else if(t.classList.contains('roc')){
-    if(t.disabled)return;
-    if(r.tier>0)r.ro=t.checked;
-  }else return;
-  const li=t.closest('li');
-  if(li){
-    if(E.checked&&!r.en){li.remove();}
-    else{
-      const eff=li.querySelector('.effk'),rw=li.querySelector('.rowrap');
-      if(eff)eff.textContent=(r.tier===0||r.ro)?'sensor':r.kind;
-      if(rw)rw.innerHTML=roHtml(r);
-    }
-  }
-  updateBar();updateWarn();
-};
-if(RB)RB.onclick=()=>loadStatus(true);
-if(PD)PD.onclick=()=>{
-  const ds=new Set(DEFS);
-  for(const r of regs){
-    r.en=ds.has(r.a);
-    if(r.en&&r.tier>0)r.ro=true;
-  }
-  render();M.textContent='Applied Defaults preset — click Save selection to persist.';
-};
-if(PO)PO.onclick=()=>{
-  for(const d of DEFS){
-    const r=regMap.get(d);if(!r)continue;
-    const was=r.en;r.en=true;
-    if(OPT.has(d))r.ro=false;
-    else if(d===43005||(!was&&r.tier>0))r.ro=true;
-  }
-  render();M.textContent='Applied Smart Optimizer Essentials preset — click Save selection to persist.';
-};
-if(OG){OG.onclick=()=>{
-  if(!OF||!OF.files||!OF.files.length){OM.textContent='Choose a firmware.ota.bin file first.';return;}
-  const f=OF.files[0];
-  if(/\.factory\.bin$/i.test(f.name)){OM.textContent='Use firmware.ota.bin (not firmware.factory.bin) for OTA upload.';return;}
-  if(!f.size){OM.textContent='File is empty.';return;}
-  if(!confirm('Upload "'+f.name+'" ('+f.size+' bytes) and reboot HeatWhisper?'))return;
-  OG.disabled=true;OF.disabled=true;OM.textContent='Uploading 0%...';
-  const x=new XMLHttpRequest();
-  x.open('POST','/heatwhisper/ota/upload');
-  x.setRequestHeader('Content-Type','application/octet-stream');
-  x.setRequestHeader('X-HeatWhisper-Request','1');
-  x.upload.onprogress=e=>{if(e.lengthComputable)OM.textContent='Uploading '+Math.round(e.loaded*100/e.total)+'%...';};
-  x.onload=()=>{
-    OM.textContent=x.status===200?'Upload complete — HeatWhisper is rebooting...':'Upload failed ('+x.status+'): '+x.responseText;
-    OF.value='';
-    loadStatus(true);
-  };
-  x.onerror=()=>{OM.textContent='Upload failed (connection error). Refresh page.';};
-  x.send(f);
-};}
-function postEnableControl(preset){
-  if(!CC.checked){CM.textContent='Tick the confirmation checkbox first.';return;}
-  const j=curMeta||{};
-  let body='model='+encodeURIComponent(j.model||'')+'&protocol=0&firmware='+encodeURIComponent(j.fw_version||'');
-  if(preset)body+='&preset='+encodeURIComponent(preset);
-  fetch('/heatwhisper/control/enable',{method:'POST',headers:HDRS,body:body})
-  .then(async r=>{if(r.ok){needsRestart=true;updateSteps();CM.textContent=(preset==='optimizer'?'Control + Smart Optimizer Preset saved':'Control enabled')+' — press "Restart HeatWhisper" in Home Assistant to activate.';loadStatus(true);}
-  else{CM.textContent='Failed: '+await r.text();}})
-  .catch(e=>{CM.textContent='Failed: '+e;});
-}
-if(CGO)CGO.onclick=()=>postEnableControl('optimizer');
-if(CG)CG.onclick=()=>postEnableControl('');
-if(CO){CO.onclick=()=>{fetch('/heatwhisper/control/disable',{method:'POST',headers:{'X-HeatWhisper-Request':'1'},body:''})
-  .then(async r=>{if(r.ok){needsRestart=true;updateSteps();CM.textContent='Control disabled — press "Restart HeatWhisper" in Home Assistant to remove writable entities.';loadStatus(true);}
-  else{CM.textContent='Failed: '+await r.text();}})
-  .catch(e=>{CM.textContent='Failed: '+e;});};}
-function mpost(b,ok,targetEl){
-  const out=targetEl||NMM;
-  fetch('/heatwhisper/registers/mode',{method:'POST',headers:HDRS,body:b})
-  .then(async r=>{if(r.ok){needsRestart=true;updateSteps();out.textContent=ok;}else{out.textContent='Save failed: '+await r.text();}})
-  .catch(e=>{out.textContent='Save failed: '+e;});
-}
-if(NMG)NMG.onclick=()=>mpost('mode=nibe&model='+encodeURIComponent(NM.value),'Saved model. Press Restart HeatWhisper in Home Assistant to apply.',NMM);
-if(NMA)NMA.onclick=()=>mpost('mode=nibe&model=','Reset to autodetect. Press Restart HeatWhisper in Home Assistant to apply.',NMM);
-if(RST)RST.onclick=()=>{fetch('/heatwhisper/reset_alarm',{method:'POST',headers:{'X-HeatWhisper-Request':'1'},body:''}).then(async r=>{RSTM.textContent=r.ok?'Alarm reset queued.':'Failed: '+await r.text();}).catch(e=>{RSTM.textContent='Failed: '+e;});};
-S.onclick=()=>{
-  const sel=regs.filter(r=>r.en);
-  if(sel.length>50){M.textContent='Too many registers selected ('+sel.length+'/50 max).';return;}
-  const wr=sel.filter(r=>r.tier>0&&!r.ro),hr=wr.filter(r=>r.tier===3),un=wr.filter(r=>r.uncl),ad=wr.filter(r=>r.tier===2&&!r.uncl);
-  if(hr.length||un.length||ad.length){
-    const parts=['You are enabling writable registers that can change heat pump settings:'];
-    if(hr.length)parts.push('\nHIGH RISK ('+hr.length+') — misuse can damage equipment, underfloor piping, or disable safety/Legionella/fuse limits:\n'+fmtList(hr));
-    if(un.length)parts.push('\nNO CATALOG RANGE ('+un.length+') — firmware falls back to raw integer type bounds:\n'+fmtList(un));
-    if(ad.length)parts.push('\nINSTALLER / ADVANCED ('+ad.length+') — verify against your pump manual:\n'+fmtList(ad));
-    parts.push('\nTip: tick "Read-only (sensor)" on any row to monitor safely without writes.\n\nProceed and save?');
-    if(!confirm(parts.join('\n')))return;
-  }
-  const a=sel.map(r=>r.a+(r.tier>0&&r.ro?':r':'')).join(',');
-  fetch('/heatwhisper/registers/save',{method:'POST',headers:HDRS,body:'addrs='+encodeURIComponent(a)})
-  .then(async r=>{if(r.ok){savedSnap=a;needsRestart=true;updateBar();updateSteps();M.textContent='Saved. Press Restart HeatWhisper in Home Assistant to apply.';}
-  else{M.textContent='Save failed: '+await r.text();}})
-  .catch(e=>{M.textContent='Save failed: '+e;});
-};
-Q.oninput=()=>{clearTimeout(qTimer);qTimer=setTimeout(render,120);};
-E.onchange=render;
-TF.onchange=()=>{if(Number(TF.value)>=2)ADV.checked=true;render();};
-ADV.onchange=()=>{if(!ADV.checked&&Number(TF.value)>=2)TF.value='-1';render();};
-loadStatus(false);
-</script></body></html>
+<script>const $=e=>document.getElementById(e);const e=$('q'),t=$('eo'),n=$('list'),o=$('count'),s=$('note'),i=$('msg'),a=$('save'),l=$('tf'),c=$('adv'),d=$('warn'),u=$('secbanner'),f=$('ctlstate'),p=$('ctlenwrap'),h=$('ctldiswrap'),m=$('ctlchk'),g=$('ctlgo'),b=$('ctlopt'),k=$('ctloff'),y=$('ctlmsg'),x=$('otabox'),C=$('otastate'),v=$('otafile'),w=$('otago'),_=$('otamsg'),S=$('mbanner'),R=$('rmumsg'),H=$('nm'),q=$('nmgo'),T=$('nmauto'),NMM=$('nmmsg'),U=$('rst'),N=$('rstmsg'),L=$('maint'),F=$('bcount'),I=$('dirty'),M=$('refbtn'),W=$('refmsg'),A=$('predef'),PO=$('preopt'),P=$('st1'),O=$('st2'),E=$('st3'),z=$('ronote'),SGL=$('sglist'),SGS=$('sgsave'),SGM=$('sgmsg'),SGD=$('sgdirty'),SGN=$('sgnote');const X=['Read-only','Control','Installer','High Risk'];const B=[40004,40008,40012,40013,40014,40033,43005,43009,43084,43086,45001,47011,47041,47370,47371,47387,48132];const D=new Set([47011,47041,47370,47371,47387,48132]);const G={'Content-Type':'application/x-www-form-urlencoded','X-HeatWhisper-Request':'1'};let K=[],V=new Map,curMeta=null,J='',Q=false,Y=null,sgDirty=false;function esc(e){return String(e).replace(/[&<>]/g,e=>({'&':'&amp;','<':'&lt;','>':'&gt;'}[e]))}function ee(e,t){return t>1?Number((e/t).toFixed(2)):e}function te(){return K.filter(r=>r.en).map(r=>r.a+(r.tier>0&&r.ro?':r':'')).join(',')}function ne(){return te()!==J}function oe(){const j=curMeta||{};const e=!!j.picker_unlocked;const t=Q||!!j.control_pending_reboot||!!j.reboot_required;P.className='step '+(e?'done':'act');O.className='step '+(e?t?'done':'act':'');E.className='step '+(t?'act':'')}function se(){let e=0;for(const r of K)if(r.en)e++;F.textContent=e+' / 50 selected';F.className=e>50?'over':'';I.style.display=ne()?'inline-block':'none';if(a)a.disabled=!(curMeta&&curMeta.picker_unlocked)||e>50;sgGate();return e}function ie(){const e=K.filter(r=>r.en&&r.tier>0&&!r.ro);const t=e.filter(r=>r.tier===3),n=e.filter(r=>r.uncl),o=e.filter(r=>r.tier===2&&!r.uncl);if(!t.length&&!n.length&&!o.length){d.style.display='none';d.textContent='';d.className='';return}d.style.display='block';d.className=t.length||n.length?'hi':'';const s=[];if(t.length)s.push(t.length+' High Risk');if(n.length)s.push(n.length+' No-range (unclamped)');if(o.length)s.push(o.length+' Installer');d.textContent='Writable risk: '+s.join(', ')+'. Misuse can damage equipment; use Read-only (sensor) safely.'}function sgEligible(r){return r.tier>0&&J.split(',').includes(''+r.a)}function sgPrefill(e,r){const t=e.querySelector('.f');if(t.type==='checkbox')t.checked=+r.sg_template===1;else if(t.tagName==='SELECT')t.value=String(r.sg_template);else{const e=r.f||1;t.value=e>1?+(r.sg_template/e).toFixed(2):r.sg_template}}function fbRaw(e,r){const t=e.querySelector('.f');if(t.type==='checkbox')return t.checked?1:0;if(t.tagName==='SELECT')return t.value===''?null:+t.value;if(t.value==='')return null;const n=r.f||1,o=+t.value;return isFinite(o)?Math.round(o*n):null}function renderSg(){const e=[];for(const r of K){if(!sgEligible(r))continue;const t=r.a,n=r.sg,o=n?+n.timeout/60:'',s=r.f||1;let i;if(r.opts){i='<select class=f><option value=""></option>'+r.opts.split(';').map(e=>{const t=e.indexOf(':');return'<option value="'+e.slice(0,t)+'"'+(n&&+e.slice(0,t)===+n.fallback?' selected':'')+'>'+esc(e.slice(t+1))+'</option>'}).join('')+'</select>'}else if(r.kind==='switch'){i='<input type=checkbox class=f '+(n&&+n.fallback===1?'checked':'')+'>0/1'}else{const e=n?s>1?+(n.fallback/s).toFixed(2):n.fallback:'';i='<input type=number step=any class=f value="'+e+'" placeholder=fallback>'}e.push('<div class=row data-a="'+t+'"><label><input type=checkbox class=a'+(n?' checked':'')+'> '+t+' '+esc(r.t)+'</label> '+i+' <input type=number class=t name="sg_timeout" min=1 max=43200 step=1 required value="'+o+'" placeholder="minutes"> '+(n?esc(n.state)+(n.remaining?' '+n.remaining+'s':'')+(n.active?'':' (restart)')+(n.persist_failed?' (save failed)':'')+' <button class=m>Remove</button> <button class=c>Recover</button>':'')+'</div>')}SGL.innerHTML=e.join('');sgGate()}function sgGate(){const j=curMeta||{},e=ne(),t=!!(j.picker_unlocked&&j.security_mode==='control'&&!j.reboot_required&&!j.control_pending_reboot&&!e);SGN.textContent=e?'Save/restart the register selection first.':'';for(const e of SGL.querySelectorAll('input,select,button'))e.disabled=!t;SGS.disabled=!t;SGD.textContent=sgDirty?'Unsaved safeguard changes':''}function sgCsv(e){const t=[],n=[];for(const o of SGL.children){const s=+o.dataset.a;if(s===e||!o.querySelector('.a').checked)continue;const r=V.get(s),i=fbRaw(o,r),a=+o.querySelector('.t').value;if(i===null||a<1||a>43200||a%1){n.push(s);continue}t.push(s+':'+i+':'+a*60)}return{csv:t.join(','),bad:n}}function sgPost(e,t,n){fetch(e,{method:'POST',headers:G,body:t}).then(async r=>{const e=(await r.text()).trim();if(r.ok)n(e);else SGM.textContent='Failed: '+e;loadStatus(true)}).catch(e=>{SGM.textContent='Failed: '+e})}function saveSg(e){if(ne()){SGM.textContent='Save/restart the register selection first.';return}const t=sgCsv(e);if(t.bad.length){SGM.textContent='Bad: '+t.bad.join(', ');return}const n=new Set;for(const t of SGL.children){const o=+t.dataset.a;if(o!==e&&t.querySelector('.a').checked)n.add(o)}const o=K.filter(r=>r.sg&&r.sg.latched&&sgEligible(r)&&!n.has(r.a));if(o.length&&!confirm('Remove latched safeguard? Writes resume: '+o.map(r=>r.a).join(', ')))return;sgPost('/heatwhisper/safeguards/save','safeguards='+encodeURIComponent(t.csv),()=>{sgDirty=false;Q=true;oe();SGM.textContent='Saved — restart HeatWhisper to apply.'})}function resetSg(e){SGM.textContent='...';sgPost('/heatwhisper/safeguards/reset','addr='+encodeURIComponent(e),e=>{SGM.textContent='Recovery: '+e})}SGL.oninput=e=>{const t=e.target,n=t&&t.closest?t.closest('#sglist>div'):null;if(!n)return;const r=V.get(+n.dataset.a);if(!r)return;if(t.classList.contains('a')&&t.checked&&r.sg_template!==undefined)sgPrefill(n,r);sgDirty=true;sgGate()};SGL.onclick=e=>{const t=e.target.closest('button');if(!t)return;const n=t.closest('#sglist>div');if(!n)return;const o=+n.dataset.a;if(t.classList.contains('m'))saveSg(o);else if(t.classList.contains('c'))resetSg(o)};if(SGS)SGS.onclick=()=>saveSg(0);function roHtml(r){if(!(r.en&&r.tier>0))return'';const e=curMeta&&curMeta.security_mode==='control';const t=e?'':' disabled title="Writable needs control — enable Heat Pump Control first"';return'<label class="ro"><input type="checkbox" class="roc" data-a="'+r.a+'"'+(r.ro?' checked':'')+t+'> Read-only (sensor)</label>'+(r.uncl&&!r.ro?'<span class="rw-warn">(no catalog range: raw integer bounds)</span>':'')}function ae(r){const e=r.tier===0||r.ro?'sensor':r.kind;const t=r.f||1;const n=r.min!==undefined&&r.max!==undefined?'<span class="rng">['+ee(r.min,t)+'..'+ee(r.max,t)+']</span>':'';const o=r.uncl?' <span class="b bu">No range</span>':'';return'<li data-a="'+r.a+'"><label><input type="checkbox" class="enc" data-a="'+r.a+'"'+(r.en?' checked':'')+'> <strong>'+r.a+'</strong> '+esc(r.t)+' <span class="k">'+esc(r.u)+n+' <span class="effk">'+e+'</span></span><span class="b b'+r.tier+'">'+X[r.tier]+'</span>'+o+'</label><span class="rowrap">'+roHtml(r)+'</span></li>'}function re(){const s=e.value.trim(),i=s.toLowerCase(),a=t.checked,d=c.checked,u=Number(l.value);const f=/^\d{4,5}$/.test(s);let p=0,h=0;const m=[];for(const r of K){const e=r.tier>=2;const t=f&&String(r.a)===s;if(e&&!d&&!r.en&&!t)h++;if(a&&!r.en)continue;if(!d&&e&&!r.en&&!t)continue;if(u>=0&&r.tier!==u)continue;if(i&&!r.t.toLowerCase().includes(i)&&!String(r.a).includes(i))continue;p++;m.push(ae(r))}n.innerHTML=m.join('');se();o.textContent=p+'/'+K.length+' shown'+(!d&&h?' ('+h+' installer/high-risk hidden)':'');ie()}function le(e){const t=e.slice(0,12).map(r=>'  - '+r.a+' '+r.t);if(e.length>12)t.push('  ...and '+(e.length-12)+' more');return t.join('\n')}function ce(j,e){curMeta=j;const t=e&&K.length&&ne();if(!t){K=(j.addrs||[]).map(r=>Object.assign({},r,{en:!!r.en,ro:!!r.ro,uncl:!!r.uncl}));V=new Map;for(const r of K)V.set(r.a,r);J=te()}else{const e=new Map((j.addrs||[]).map(r=>[r.a,r]));for(const r of K){const t=e.get(r.a);if(!t)continue;if('sg'in t)r.sg=t.sg;else delete r.sg;if('sg_template'in t)r.sg_template=t.sg_template}}s.textContent=(j.model==null?'Waiting for pump announcement — showing defaults.':'Model: '+j.model+' ('+(j.proto||'nibe')+')')+(j.reboot_required?' — model changed, reboot required (frozen active model).':'');const n=(j.security_mode||'unclaimed').toUpperCase(),o=!!j.picker_unlocked;u.className=o?'':'locked';if(n==='UNCLAIMED'){u.textContent='UNCLAIMED — add HeatWhisper in HA for API encryption; enable "Unlock Register Picker".'}else if(!o){u.textContent=n+' (locked) — enable "Unlock Register Picker" in HA to edit (locks after 15 min).'}else{u.textContent=n+' (unlocked) · Bus: '+(j.bus_healthy?'healthy':'stale')+' · Last write: '+(j.write_status||'none')}for(const e of[q,T,U,g,b,k]){if(e)e.disabled=!o}if(j.ota_upload_supported){x.style.display='block';const e=!!j.ota_upload_unlocked;if(w)w.disabled=!e;if(v)v.disabled=!e;C.textContent=e?'(unlocked 5 min, one-shot)':'(locked — enable "Unlock Firmware Upload" in HA for 5 min)'}else{x.style.display='none'}if(j.security_mode==='control'||j.control_pending_reboot){p.style.display='none';h.style.display='block';f.textContent=j.control_pending_reboot?'(saved — restart HeatWhisper to activate)':'(ACTIVE)'}else{p.style.display='block';h.style.display='none';f.textContent=j.security_mode==='claimed'?'(read-only until enabled)':'(unclaimed — add in Home Assistant first)'}if(z){const e=j.security_mode==='control';z.style.display=e?'none':'block'}if(PO)PO.disabled=!(j.security_mode==='control');if(H){H.innerHTML=(j.models||[]).map(e=>'<option'+(e.m===(j.model||'F750')?' selected':'')+'>'+esc(e.m)+'</option>').join('')}if(j.reboot_required){S.style.display='block';S.textContent='Pump model changed; using frozen model. Reboot.'}else{S.style.display='none';S.textContent=''}if(j.ota_upload_unlocked||j.reboot_required)L.open=true;R.textContent=j.modbus40_seen==1||j.modbus40_seen=='1'?'Pump is polling MODBUS40 (0x20) — live.':'No 0x20 poll — enable Modbus 5.2/5.2.4 (RMU OFF), reboot.';oe();if(!t){re()}else{se()}if(!(e&&sgDirty))renderSg();else sgGate();if(e)W.textContent=t?'Status refreshed (unsaved edits preserved).':'Status refreshed.'}function loadStatus(e){if(e)W.textContent='Refreshing…';fetch('?format=json').then(r=>r.json()).then(j=>ce(j,e)).catch(t=>{if(e)W.textContent='Refresh failed: '+t})}n.onchange=e=>{const n=e.target;if(!n||!n.dataset||!n.dataset.a)return;const r=V.get(Number(n.dataset.a));if(!r)return;if(n.classList.contains('enc')){const e=r.en;r.en=n.checked;if(!e&&r.en&&r.tier>0)r.ro=!(curMeta&&curMeta.security_mode==='control')||!!r.uncl}else if(n.classList.contains('roc')){if(n.disabled)return;if(r.tier>0)r.ro=n.checked}else return;const o=n.closest('li');if(o){if(t.checked&&!r.en){o.remove()}else{const e=o.querySelector('.effk'),t=o.querySelector('.rowrap');if(e)e.textContent=r.tier===0||r.ro?'sensor':r.kind;if(t)t.innerHTML=roHtml(r)}}se();ie()};if(M)M.onclick=()=>loadStatus(true);if(A)A.onclick=()=>{const e=new Set(B);for(const r of K){r.en=e.has(r.a);if(r.en&&r.tier>0)r.ro=true}re();i.textContent='Applied Defaults — click Save selection.'};if(PO)PO.onclick=()=>{for(const e of B){const r=V.get(e);if(!r)continue;const t=r.en;r.en=true;if(D.has(e))r.ro=false;else if(e===43005||!t&&r.tier>0)r.ro=true}re();i.textContent='Applied Smart Optimizer — click Save selection.'};if(w){w.onclick=()=>{if(!v||!v.files||!v.files.length){_.textContent='Choose a firmware.ota.bin file first.';return}const e=v.files[0];if(/\.factory\.bin$/i.test(e.name)){_.textContent='Use firmware.ota.bin, not .factory.bin.';return}if(!e.size){_.textContent='File is empty.';return}if(!confirm('Upload "'+e.name+'" ('+e.size+' bytes) and reboot HeatWhisper?'))return;w.disabled=true;v.disabled=true;_.textContent='Uploading 0%...';const t=new XMLHttpRequest;t.open('POST','/heatwhisper/ota/upload');t.setRequestHeader('Content-Type','application/octet-stream');t.setRequestHeader('X-HeatWhisper-Request','1');t.upload.onprogress=e=>{if(e.lengthComputable)_.textContent='Uploading '+Math.round(e.loaded*100/e.total)+'%...'};t.onload=()=>{_.textContent=t.status===200?'Uploaded — rebooting...':'Failed ('+t.status+'): '+t.responseText;v.value='';loadStatus(true)};t.onerror=()=>{_.textContent='Upload failed (connection).'};t.send(e)}}function postEnableControl(e){if(!m.checked){y.textContent='Tick the confirmation checkbox first.';return}const j=curMeta||{};let t='model='+encodeURIComponent(j.model||'')+'&protocol=0&firmware='+encodeURIComponent(j.fw_version||'');if(e)t+='&preset='+encodeURIComponent(e);fetch('/heatwhisper/control/enable',{method:'POST',headers:G,body:t}).then(async r=>{if(r.ok){Q=true;oe();y.textContent=(e==='optimizer'?'Control + Smart Optimizer Preset saved':'Control enabled')+' — restart HeatWhisper to activate.';loadStatus(true)}else{y.textContent='Failed: '+await r.text()}}).catch(e=>{y.textContent='Failed: '+e})}if(b)b.onclick=()=>postEnableControl('optimizer');if(g)g.onclick=()=>postEnableControl('');if(k){k.onclick=()=>{fetch('/heatwhisper/control/disable',{method:'POST',headers:{'X-HeatWhisper-Request':'1'},body:''}).then(async r=>{if(r.ok){Q=true;oe();y.textContent='Control disabled — restart HeatWhisper to apply.';loadStatus(true)}else{y.textContent='Failed: '+await r.text()}}).catch(e=>{y.textContent='Failed: '+e})}}function de(e,t,n){const o=n||NMM;fetch('/heatwhisper/registers/mode',{method:'POST',headers:G,body:e}).then(async r=>{if(r.ok){Q=true;oe();o.textContent=t}else{o.textContent='Save failed: '+await r.text()}}).catch(e=>{o.textContent='Save failed: '+e})}if(q)q.onclick=()=>de('mode=nibe&model='+encodeURIComponent(H.value),'Saved model — restart HeatWhisper to apply.',NMM);if(T)T.onclick=()=>de('mode=nibe&model=','Autodetect — restart HeatWhisper to apply.',NMM);if(U)U.onclick=()=>{fetch('/heatwhisper/reset_alarm',{method:'POST',headers:{'X-HeatWhisper-Request':'1'},body:''}).then(async r=>{N.textContent=r.ok?'Alarm reset queued.':'Failed: '+await r.text()}).catch(e=>{N.textContent='Failed: '+e})};a.onclick=()=>{const e=K.filter(r=>r.en);if(e.length>50){i.textContent='Too many registers selected ('+e.length+'/50 max).';return}const t=e.filter(r=>r.tier>0&&!r.ro),n=t.filter(r=>r.tier===3),o=t.filter(r=>r.uncl),s=t.filter(r=>r.tier===2&&!r.uncl);if(n.length||o.length||s.length){const e=['Enabling writable registers that change pump settings:'];if(n.length)e.push('\nHIGH RISK ('+n.length+') — equipment/safety limits:\n'+le(n));if(o.length)e.push('\nNO RANGE ('+o.length+') — raw integer bounds:\n'+le(o));if(s.length)e.push('\nINSTALLER ('+s.length+') — verify against manual:\n'+le(s));e.push('\nTick Read-only (sensor) to monitor safely.\n\nSave?');if(!confirm(e.join('\n')))return}const a=K.filter(r=>r.sg&&!(r.en&&r.tier>0&&!r.ro));if(a.length){const e=a.filter(r=>r.sg.latched);const t='Saving selection prunes safeguards (latched lose latch) via Read-only/unselected: '+a.map(r=>r.a).join(', ')+'. Proceed?';if(!confirm(t))return}const l=e.map(r=>r.a+(r.tier>0&&r.ro?':r':'')).join(',');fetch('/heatwhisper/registers/save',{method:'POST',headers:G,body:'addrs='+encodeURIComponent(l)}).then(async r=>{if(r.ok){J=l;Q=true;for(const e of a)delete e.sg;se();oe();sgDirty=false;renderSg();i.textContent='Saved — restart HeatWhisper to apply.'}else{i.textContent='Save failed: '+await r.text()}}).catch(e=>{i.textContent='Save failed: '+e})};e.oninput=()=>{clearTimeout(Y);Y=setTimeout(re,120)};t.onchange=re;l.onchange=()=>{if(Number(l.value)>=2)c.checked=true;re()};c.onchange=()=>{if(!c.checked&&Number(l.value)>=2)l.value='-1';re()};loadStatus(false);</script></body></html>
