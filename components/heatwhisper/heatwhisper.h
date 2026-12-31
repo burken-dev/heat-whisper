@@ -27,6 +27,7 @@
 #include <deque>
 #include <memory>
 #include <string>
+#include <utility>
 #include <vector>
 #if defined(USE_ESP32) || defined(HW_TEST_THREADS)
 #define HW_USE_THREAD_DISPATCH 1
@@ -98,6 +99,15 @@ class HeatWhisperAlarmResetButton : public esphome::button::Button {
     void press_action() override;
     HeatWhisperComponent *parent_{nullptr};
 };
+class HeatWhisperSafeguardResetButton : public esphome::button::Button {
+  public:
+    void set_parent(HeatWhisperComponent *p) { parent_ = p; }
+    void set_register(uint16_t addr) { addr_ = addr; }
+  protected:
+    void press_action() override;
+    HeatWhisperComponent *parent_{nullptr};
+    uint16_t addr_{0};
+};
 class HeatWhisperPickerUnlockSwitch : public esphome::switch_::Switch {
   public:
     void set_parent(HeatWhisperComponent *p) { parent_ = p; }
@@ -150,6 +160,11 @@ static_assert(sizeof(HeatWhisperOtaAlarm{}) == 8, "OTA alarm flag layout");
 #else
 #define HW_STATE_LOCK() ((void) 0)
 #endif
+#ifdef HW_USE_THREAD_DISPATCH
+#define HW_SAFEGUARD_SAVE_LOCK() std::lock_guard<std::mutex> hw_safeguard_save_lock_(this->safeguard_save_mu_)
+#else
+#define HW_SAFEGUARD_SAVE_LOCK() ((void) 0)
+#endif
 const char *base_name_for(uint16_t addr);
 static_assert(kMaxSelectionSlots == HW_MAX_SELECTION, "selection slots match catalog cap");
 // Active runtime safeguard: persisted config joined with the single-register
@@ -160,6 +175,20 @@ struct SafeguardRuntime {
   int32_t fallback_raw;
   uint32_t timeout_sec;
   SafeguardTimer timer;
+  RestorePhase restore{RestorePhase::IDLE};
+  uint32_t restore_sent_ms{0};
+  uint32_t restore_retry_since_ms{0};
+  bool restore_delayed{false};
+  std::string published_status;
+};
+enum class SafeguardRecoveryResult : uint8_t {
+  RESET,
+  RETRY_QUEUED,
+  NOT_LATCHED,
+  BUSY,
+  NOT_READY,
+  UNAUTHORIZED,
+  SAVE_FAILED,
 };
 // Safeguard view for the picker (Task 5): saved config plus active/latched
 // state resolved from the runtime entries.
@@ -246,7 +275,7 @@ class HeatWhisperComponent : public esphome::Component,
       reboot_req = model_reboot_required_;
     }
     if (reboot_req) {
-      {
+      if (source == WriteSource::EXTERNAL) {
 #ifdef HW_USE_THREAD_DISPATCH
         std::lock_guard<std::mutex> lk(state_mu_);
 #endif
@@ -258,7 +287,7 @@ class HeatWhisperComponent : public esphome::Component,
       return QueueResult::DROPPED_UNAUTHORIZED;
     }
     if (!register_write_allowed(addr)) {
-      {
+      if (source == WriteSource::EXTERNAL) {
 #ifdef HW_USE_THREAD_DISPATCH
         std::lock_guard<std::mutex> lk(state_mu_);
 #endif
@@ -291,7 +320,7 @@ class HeatWhisperComponent : public esphome::Component,
       }
     }
     if (res == QueueResult::DROPPED_UNWRITABLE) {
-      {
+      if (source == WriteSource::EXTERNAL) {
 #ifdef HW_USE_THREAD_DISPATCH
         std::lock_guard<std::mutex> lk(state_mu_);
 #endif
@@ -304,7 +333,7 @@ class HeatWhisperComponent : public esphome::Component,
     } else if (res == QueueResult::SKIPPED_NOOP || res == QueueResult::SKIPPED_DUPE) {
       ESP_LOGD("heatwhisper", "Skipping no-op write addr %u (already %d)", addr, (int) raw);
     } else if (res == QueueResult::CANCELLED) {
-      {
+      if (source == WriteSource::EXTERNAL) {
 #ifdef HW_USE_THREAD_DISPATCH
         std::lock_guard<std::mutex> lk(state_mu_);
 #endif
@@ -315,7 +344,7 @@ class HeatWhisperComponent : public esphome::Component,
     } else if (res == QueueResult::COALESCED) {
       ESP_LOGD("heatwhisper", "Coalesced pending write addr %u -> %d", addr, (int) raw);
     } else if (res == QueueResult::DROPPED_FULL) {
-      {
+      if (source == WriteSource::EXTERNAL) {
 #ifdef HW_USE_THREAD_DISPATCH
         std::lock_guard<std::mutex> lk(state_mu_);
 #endif
@@ -422,6 +451,7 @@ class HeatWhisperComponent : public esphome::Component,
   bool safeguard_fallback_allowed(uint16_t addr, int32_t raw) const;
   bool save_safeguards(const SafeguardConfig *entries, uint16_t count);
   bool safeguard_external_write_allowed(uint16_t addr) const;
+  SafeguardRecoveryResult safeguard_recovery_action(uint16_t addr);
   bool bus_healthy() const;
   bool bus_seen() const {
 #ifdef HW_USE_THREAD_DISPATCH
@@ -443,8 +473,15 @@ class HeatWhisperComponent : public esphome::Component,
   static const HwMeta *meta_for_model_(const HwModel *am, uint16_t addr);
   void load_safeguards_();
   bool persist_safeguards_();
+  bool persist_safeguard_latch_(uint16_t addr, bool latched);
   bool prune_safeguards_for_selection_();
   bool commit_safeguards_(const HeatWhisperSafeguards &candidate);
+  void tick_safeguards_(uint32_t now_ms);
+  void observe_safeguard_(uint16_t addr, int32_t raw, uint32_t now_ms);
+  QueueResult queue_safeguard_restore_(SafeguardRuntime &rt, uint32_t now_ms);
+  void on_safeguard_restore_sent_(uint16_t addr, uint32_t now_ms);
+  void on_safeguard_restore_failed_(uint16_t addr, uint32_t now_ms, bool transmitted);
+  void publish_safeguard_diagnostics_();
   void sync_preferences_() const {
     if (global_preferences != nullptr) global_preferences->sync();
   }
@@ -532,8 +569,11 @@ class HeatWhisperComponent : public esphome::Component,
   std::vector<uint16_t> safeguard_blocked_;  // latched addrs whose config is now invalid: gate external writes, never authorize restore
   HeatWhisperSafeguards saved_safeguards_{};
   bool safeguard_persist_failed_{false};
+  std::vector<std::pair<uint16_t, esphome::text_sensor::TextSensor *>> safeguard_status_sensors_;
+  std::deque<std::string> safeguard_entity_names_;
 #ifdef HW_USE_THREAD_DISPATCH
   mutable std::mutex state_mu_;
+  std::mutex safeguard_save_mu_;
   std::mutex cmd_mu_;
   std::condition_variable cmd_done_cv_;
   std::condition_variable cmd_busy_cv_;

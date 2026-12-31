@@ -183,6 +183,30 @@ enum class RestorePhase : uint8_t {
   FAILED = 3,
 };
 
+// For LATCHED + IDLE, `has_observation` means a fallback observation (reset
+// available); without one, restoration is still pending. Other phases use the
+// actual observation flag only to report UNINITIALIZED.
+inline const char *safeguard_status_text(SafeguardPhase phase, RestorePhase restore,
+                                         bool has_observation, bool persist_failed) {
+  if (phase == SafeguardPhase::LATCHED) {
+    if (persist_failed) return "latched: state save failed";
+    switch (restore) {
+      case RestorePhase::QUEUED: return "latched: restore queued";
+      case RestorePhase::SENT: return "latched: restore sent";
+      case RestorePhase::FAILED: return "latched: restore failed";
+      case RestorePhase::IDLE:
+        return has_observation ? "latched: reset available" : "latched: restore pending";
+    }
+  }
+  switch (phase) {
+    case SafeguardPhase::UNINITIALIZED: return "waiting for readback";
+    case SafeguardPhase::SAFE: return "safe";
+    case SafeguardPhase::OVERRIDE: return "override active";
+    case SafeguardPhase::LATCHED: break;
+  }
+  return "waiting for readback";
+}
+
 // Single-register override timer. All elapsed-time arithmetic is rollover-safe
 // unsigned subtraction; the deadline is `override_since_ms + timeout_sec*1000`.
 class SafeguardTimer {

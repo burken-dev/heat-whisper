@@ -219,8 +219,19 @@ void HeatWhisperComponent::invalidate_control_grant() const {
 
 void HeatWhisperComponent::drain_writes_failed_locked_() {
   while (!writes_.empty()) {
-    write_status_.begin(writes_.front().addr, writes_.front().raw, writes_.front().dedupe);
+    WriteRequest dropped = writes_.front();
     writes_.pop_failed();
+    if (dropped.source == WriteSource::SAFEGUARD_RESTORE) {
+      for (auto &rt : safeguards_) {
+        if (rt.addr != dropped.addr || rt.restore != RestorePhase::QUEUED) continue;
+        rt.restore = RestorePhase::IDLE;
+        rt.restore_delayed = true;
+        rt.restore_retry_since_ms = millis();
+        break;
+      }
+      continue;
+    }
+    write_status_.begin(dropped.addr, dropped.raw, dropped.dedupe);
     write_status_.failed();
   }
 }
@@ -232,6 +243,7 @@ void HeatWhisperComponent::revoke_control_grant() {
     drain_writes_failed_locked_();
   }
   publish_write_diagnostics_();
+  publish_safeguard_diagnostics_();
 }
 
 void HeatWhisperComponent::factory_reset_pairing() {
@@ -346,6 +358,7 @@ bool HeatWhisperComponent::enable_control(const std::string &model, uint8_t prot
   }
   if (apply_optimizer) prune_safeguards_for_selection_();
   publish_write_diagnostics_();
+  publish_safeguard_diagnostics_();
   return true;
 }
 
@@ -519,6 +532,31 @@ void HeatWhisperComponent::create_entities() {
     }
     used_hashes.push_back(hash);
   }
+  for (const auto &rt : safeguards_) {
+    const HwMeta *meta = meta_for(rt.addr);
+    if (meta == nullptr) continue;
+    const char *base = base_name_for(rt.addr);
+    if (base == nullptr) base = HW_STRINGS[meta->title_idx];
+    if (base == nullptr) continue;
+
+    safeguard_entity_names_.emplace_back(std::string(base) + " Safeguard");
+    const std::string &status_title = safeguard_entity_names_.back();
+    auto *status = new esphome::text_sensor::TextSensor();
+    App.register_text_sensor(status, status_title.c_str(),
+                             fnv1_hash_object_id(status_title.c_str(), status_title.size()),
+                             (uint32_t) ENTITY_CATEGORY_DIAGNOSTIC << ENTITY_FIELD_ENTITY_CATEGORY_SHIFT);
+    safeguard_status_sensors_.push_back({rt.addr, status});
+
+    safeguard_entity_names_.emplace_back(std::string("Reset ") + base + " Safeguard");
+    const std::string &reset_title = safeguard_entity_names_.back();
+    auto *reset = new HeatWhisperSafeguardResetButton();
+    reset->set_parent(this);
+    reset->set_register(rt.addr);
+    App.register_button(reset, reset_title.c_str(),
+                        fnv1_hash_object_id(reset_title.c_str(), reset_title.size()),
+                        (uint32_t) ENTITY_CATEGORY_CONFIG << ENTITY_FIELD_ENTITY_CATEGORY_SHIFT);
+  }
+  publish_safeguard_diagnostics_();
   if (picker_unlock_switch_ == nullptr) {
     picker_unlock_switch_ = new HeatWhisperPickerUnlockSwitch();
     picker_unlock_switch_->set_parent(this);
@@ -569,6 +607,7 @@ void HeatWhisperComponent::loop() {
   capture_loop_thread_();
   process_pending_picker_command_();
   uint32_t loop_now = millis();
+  tick_safeguards_(loop_now);
   {
     HW_STATE_LOCK();
     write_status_.tick(loop_now);
@@ -630,6 +669,9 @@ void HeatWhisperPickerUnlockSwitch::write_state(bool state) {
 }
 void HeatWhisperAlarmResetButton::press_action() {
   if (parent_ != nullptr) parent_->request_alarm_reset();
+}
+void HeatWhisperSafeguardResetButton::press_action() {
+  if (parent_ != nullptr) (void) parent_->safeguard_recovery_action(addr_);
 }
 void HeatWhisperNumber::control(float value) {
   if (parent_ == nullptr) return;

@@ -68,6 +68,29 @@ inline ESPPreferences *global_preferences = &stub_preferences;
 
 STUBS = dict(BASE_STUBS)
 STUBS["esphome/core/preferences.h"] = PREFS_STUB
+STUBS["esphome/components/number/number.h"] = r"""
+#pragma once
+#include <cmath>
+namespace esphome {
+namespace number {
+class NumberTraits {
+ public:
+  void set_min_value(float) {}
+  void set_max_value(float) {}
+  void set_step(float) {}
+};
+class Number {
+ public:
+  virtual ~Number() = default;
+  NumberTraits traits;
+  float state{NAN};
+  int publish_count{0};
+  void publish_state(float value) { state = value; publish_count++; }
+  virtual void control(float) {}
+};
+}  // namespace number
+}  // namespace esphome
+"""
 
 # Shared helpers + TestHW, shared by every focused scenario harness.
 PREAMBLE = r"""
@@ -88,10 +111,16 @@ struct TestHW : HeatWhisperComponent {
   using HeatWhisperComponent::safeguards_;
   using HeatWhisperComponent::safeguard_blocked_;
   using HeatWhisperComponent::saved_safeguards_;
+  using HeatWhisperComponent::safeguard_persist_failed_;
+  using HeatWhisperComponent::grant_;
+  using HeatWhisperComponent::grant_present_;
+  using HeatWhisperComponent::model_reboot_required_;
 };
 
 [[maybe_unused]] static void reset_app() {
   App.sensors.clear(); App.numbers.clear(); App.switches.clear(); App.selects.clear(); App.buttons.clear();
+  App.text_sensors.clear(); App.text_sensor_entities.clear(); App.text_sensor_fields.clear();
+  App.button_titles.clear(); App.button_fields.clear();
   App.reboot_count = 0;
 }
 
@@ -164,6 +193,54 @@ struct TestHW : HeatWhisperComponent {
   s.entries[0].timeout_sec = timeout_sec;
   return s;
 }
+
+// Task 4 helpers: all state transitions enter through real readbacks/loop/TX.
+[[maybe_unused]] static void boot_one(TestHW &hw, uint16_t addr = 47011, int32_t fallback = 0,
+                                      uint32_t timeout_sec = 60, bool latched = false) {
+  HeatWhisperSafeguards r = rec1(addr, fallback, timeout_sec);
+  r.entries[0].latched = latched ? 1 : 0;
+  store_safeguards(r);
+  make_guardian(hw, "F750", {addr});
+  hw.record_bus_success_();
+}
+
+[[maybe_unused]] static std::vector<uint8_t> write_slot() {
+  std::vector<uint8_t> slot = {0x5C, 0x00, 0x20, 0x6B, 0x00, 0x00};
+  slot.back() = nibe::calc_crc_5c(slot.data());
+  return slot;
+}
+
+[[maybe_unused]] static void drive_write_slot(TestHW &hw) {
+  std::vector<uint8_t> slot = write_slot();
+  stub_tx_bytes.clear();
+  hw.on_frame_(slot.data(), (uint8_t) slot.size());
+}
+
+[[maybe_unused]] static void assert_last_tx_write(uint16_t addr, int32_t raw) {
+  uint8_t expected[10];
+  nibe::encode_write(addr, raw, expected);
+  assert(stub_tx_bytes == std::vector<uint8_t>(expected, expected + 10));
+}
+
+[[maybe_unused]] static void reject_last_write(TestHW &hw) {
+  std::vector<uint8_t> response = {0x5C, 0x00, 0x20, 0x6C, 0x01, 0x00, 0x00};
+  response.back() = nibe::calc_crc_5c(response.data());
+  stub_tx_bytes.clear();
+  hw.on_frame_(response.data(), (uint8_t) response.size());
+  assert(stub_tx_bytes == std::vector<uint8_t>{0x06});
+}
+
+[[maybe_unused]] static text_sensor::TextSensor *find_text(const char *title) {
+  for (size_t i = 0; i < App.text_sensors.size(); i++)
+    if (App.text_sensors[i] == title) return App.text_sensor_entities[i];
+  return nullptr;
+}
+
+[[maybe_unused]] static button::Button *find_button(const char *title) {
+  for (size_t i = 0; i < App.button_titles.size(); i++)
+    if (App.button_titles[i] == title) return App.buttons[i];
+  return nullptr;
+}
 """
 
 
@@ -218,6 +295,7 @@ class UARTDevice {
 }  // namespace uart
 }  // namespace esphome
 """
+STUBS["esphome/components/uart/uart.h"] = TX_UART_STUB
 
 
 def test_save_load_reboot_and_model_binding():
@@ -767,5 +845,521 @@ def test_pre_tx_latch_gate_and_restore_policy():
   assert(stale.queue_write(47041, 1, true, WriteSource::SAFEGUARD_RESTORE)
          == QueueResult::DROPPED_UNAUTHORIZED);
   assert(stale.writes_.empty());
+}
+""", MARK, {"esphome/components/uart/uart.h": TX_UART_STUB})
+
+
+def test_safe_readback_stops_timer_and_restarts_full_timeout():
+    _compile_and_run(r"""
+{
+  reset_all();
+  TestHW hw;
+  boot_one(hw);  // 47011 fallback 0, 60 seconds
+  hw.on_value(47011, 0.0f);
+  assert(hw.safeguards_[0].timer.phase() == SafeguardPhase::SAFE);
+
+  stub_millis = 1000;
+  hw.on_value(47011, 5.0f);
+  assert(hw.safeguards_[0].timer.phase() == SafeguardPhase::OVERRIDE);
+  stub_millis = 10000;
+  assert(hw.queue_write(47011, 6) == QueueResult::ENQUEUED);
+  hw.on_value(47011, 6.0f);
+  stub_millis = 30000;
+  assert(hw.queue_write(47011, 7) == QueueResult::COALESCED);
+  hw.on_value(47011, 7.0f);
+  assert(hw.safeguards_[0].timer.remaining_seconds(stub_millis) == 31);
+
+  // An actual safe readback stops the old deadline, not merely the request.
+  stub_millis = 55000;
+  hw.on_value(47011, 0.0f);
+  assert(hw.safeguards_[0].timer.phase() == SafeguardPhase::SAFE);
+  stub_millis = 70000;  // beyond the old 61000 ms deadline
+  hw.loop();
+  assert(!hw.safeguards_[0].timer.latched());
+  assert(hw.safeguards_[0].restore == RestorePhase::IDLE);
+
+  // A later override receives a complete new timeout.
+  hw.on_value(47011, 5.0f);
+  assert(hw.safeguards_[0].timer.phase() == SafeguardPhase::OVERRIDE);
+  stub_millis = 100000;
+  hw.record_bus_success_();
+  assert(hw.queue_write(47011, 0) == QueueResult::COALESCED);
+  assert(hw.safeguards_[0].timer.phase() == SafeguardPhase::OVERRIDE);
+  stub_millis = 129999;
+  hw.loop();
+  assert(!hw.safeguards_[0].timer.latched());
+  stub_millis = 130000;
+  hw.loop();
+  assert(hw.safeguards_[0].timer.latched());
+  assert(load_safeguards_nvs().entries[0].latched == 1);
+  assert(hw.writes_.size() == 1);
+  assert(hw.writes_.front().source == WriteSource::SAFEGUARD_RESTORE);
+  assert(hw.writes_.front().raw == 0);
+}
+""", MARK, {"esphome/components/uart/uart.h": TX_UART_STUB})
+
+
+def test_safe_readback_cancels_pending_restore():
+    _compile_and_run(r"""
+{
+  reset_all();
+  TestHW hw;
+  boot_one(hw);
+  hw.on_value(47011, 0.0f);
+  hw.on_value(47011, 5.0f);
+  stub_millis = 60000;
+  hw.loop();
+  assert(hw.safeguards_[0].timer.latched());
+  assert(hw.safeguards_[0].restore == RestorePhase::QUEUED);
+  assert(hw.writes_.size() == 1);
+
+  hw.on_value(47011, 0.0f);  // authoritative readback, not a requested write
+  assert(hw.safeguards_[0].timer.latched());  // manual recovery is still required
+  assert(hw.safeguards_[0].restore == RestorePhase::IDLE);
+  assert(hw.writes_.empty());
+  assert(load_safeguards_nvs().entries[0].latched == 1);
+  assert(!hw.safeguard_external_write_allowed(47011));
+  text_sensor::TextSensor *status = find_text("Heat Offset S1 Safeguard");
+  assert(status != nullptr && status->state == "latched: reset available");
+  hw.loop();
+  assert(hw.writes_.empty());  // safe value must not trigger another restoration
+}
+""", MARK, {"esphome/components/uart/uart.h": TX_UART_STUB})
+
+
+def test_latch_blocks_entry_and_pre_tx_race():
+    _compile_and_run(r"""
+{
+  reset_all();
+  TestHW hw;
+  boot_one(hw);
+  HeatWhisperNumber number;
+  number.set_parent(&hw);
+  number.set_register(47011);
+  hw.add_number(&number);
+  hw.on_value(47011, 0.0f);
+  assert(number.publish_count == 1 && number.state == 0.0f);
+
+  number.control(5.0f);  // queued while SAFE; must not publish optimistically
+  assert(number.publish_count == 1 && number.state == 0.0f);
+  hw.on_value(47011, 5.0f);  // starts OVERRIDE from an actual readback
+  assert(number.publish_count == 2 && number.state == 5.0f);
+  number.control(7.0f);
+  assert(number.publish_count == 2 && number.state == 5.0f);
+
+  // Expire with a stale bus so the pre-existing external request stays queued.
+  stub_millis = 120000;
+  hw.loop();
+  assert(hw.safeguards_[0].timer.latched());
+  assert(load_safeguards_nvs().entries[0].latched == 1);
+  assert(number.publish_count == 2 && number.state == 5.0f);
+
+  // A healthy bus alone must not let the stale external request through.
+  hw.record_bus_success_();
+  assert(hw.queue_write(47011, 9) == QueueResult::DROPPED_LATCHED);
+  assert(number.publish_count == 2 && number.state == 5.0f);
+  drive_write_slot(hw);
+  assert(stub_tx_bytes == std::vector<uint8_t>{0x06});
+  assert(hw.writes_.empty());
+  assert(number.publish_count == 2 && number.state == 5.0f);
+
+  // Only the internal fallback restoration may now transmit.
+  stub_millis += 1000;
+  hw.record_bus_success_();
+  hw.loop();
+  assert(hw.safeguards_[0].restore == RestorePhase::QUEUED);
+  drive_write_slot(hw);
+  assert_last_tx_write(47011, 0);
+  assert(hw.safeguards_[0].restore == RestorePhase::SENT);
+  assert(number.publish_count == 2 && number.state == 5.0f);
+}
+""", MARK, {"esphome/components/uart/uart.h": TX_UART_STUB})
+
+
+def test_nvs_failure_stays_latched():
+    _compile_and_run(r"""
+{
+  reset_all();
+  TestHW hw;
+  boot_one(hw);
+  hw.on_value(47011, 0.0f);
+  hw.on_value(47011, 5.0f);
+  stub_pref_save_fail_type = HW_SAFEGUARD_TYPE;
+  stub_millis = 60000;
+  hw.loop();
+  assert(hw.safeguards_[0].timer.latched());
+  assert(hw.safeguard_persist_failed_);
+  assert(hw.saved_safeguards_.entries[0].latched == 0);
+  assert(load_safeguards_nvs().entries[0].latched == 0);
+  assert(!hw.safeguard_external_write_allowed(47011));
+  text_sensor::TextSensor *status = find_text("Heat Offset S1 Safeguard");
+  assert(status != nullptr && status->state == "latched: state save failed");
+
+  // A failed clear cannot turn the in-RAM latch or write gate off.
+  hw.on_value(47011, 0.0f);
+  assert(hw.safeguard_recovery_action(47011) == SafeguardRecoveryResult::SAVE_FAILED);
+  assert(hw.safeguards_[0].timer.latched());
+  assert(!hw.safeguard_external_write_allowed(47011));
+}
+{
+  // The persisted latch itself also survives a failed reset attempt.
+  reset_all();
+  TestHW hw;
+  boot_one(hw, 47011, 0, 60, true);
+  hw.on_value(47011, 0.0f);
+  stub_pref_save_fail_type = HW_SAFEGUARD_TYPE;
+  assert(hw.safeguard_recovery_action(47011) == SafeguardRecoveryResult::SAVE_FAILED);
+  assert(load_safeguards_nvs().entries[0].latched == 1);
+  assert(hw.safeguards_[0].timer.latched());
+}
+""", MARK, {"esphome/components/uart/uart.h": TX_UART_STUB})
+
+
+def test_reboot_with_latch_or_unknown_override():
+    _compile_and_run(r"""
+{
+  reset_all();
+  TestHW hw;
+  boot_one(hw, 47011, 0, 60, true);
+  hw.on_value(47011, 0.0f);
+  assert(hw.safeguards_[0].timer.latched());
+  hw.loop();
+  assert(hw.writes_.empty());
+
+  // Reboot/OTA reconstruction retains the latch even with a safe readback.
+  reset_app();
+  TestHW rebooted;
+  make_guardian(rebooted, "F750", {47011});
+  rebooted.record_bus_success_();
+  assert(rebooted.safeguards_[0].timer.latched());
+  rebooted.on_value(47011, 0.0f);
+  assert(rebooted.safeguards_[0].timer.latched());
+  assert(rebooted.queue_write(47011, 5) == QueueResult::DROPPED_LATCHED);
+}
+{
+  // Pre-boot override duration is unknowable: fail closed immediately instead
+  // of granting a fresh timeout after the first non-fallback readback.
+  reset_all();
+  TestHW unknown;
+  boot_one(unknown);
+  unknown.on_value(47011, 5.0f);
+  assert(unknown.safeguards_[0].timer.latched());
+  assert(unknown.safeguards_[0].timer.phase() != SafeguardPhase::OVERRIDE);
+  assert(load_safeguards_nvs().entries[0].latched == 1);
+  unknown.loop();
+  assert(unknown.safeguards_[0].restore == RestorePhase::QUEUED);
+  assert(unknown.writes_.size() == 1);
+}
+""", MARK, {"esphome/components/uart/uart.h": TX_UART_STUB})
+
+
+def test_restore_waits_for_bus_and_preserves_cooldown():
+    _compile_and_run(r"""
+{
+  reset_all();
+  TestHW stale;
+  boot_one(stale);
+  stale.on_value(47011, 0.0f);
+  stale.on_value(47011, 5.0f);
+  stub_millis = 120000;
+  stale.loop();
+  assert(stale.safeguards_[0].timer.latched());
+  assert(!stale.bus_healthy());
+  assert(stale.safeguards_[0].restore == RestorePhase::IDLE);
+  assert(stale.writes_.empty());
+  drive_write_slot(stale);
+  assert(stub_tx_bytes == std::vector<uint8_t>{0x06});
+
+  // Recovery queues exactly one restoration after the bounded pending delay.
+  stub_millis += 1000;
+  stale.record_bus_success_();
+  stale.loop();
+  assert(stale.safeguards_[0].restore == RestorePhase::QUEUED);
+  assert(stale.writes_.size() == 1);
+  drive_write_slot(stale);
+  assert_last_tx_write(47011, 0);
+  assert(stale.safeguards_[0].restore == RestorePhase::SENT);
+  stale.loop();
+  drive_write_slot(stale);
+  assert(stub_tx_bytes == std::vector<uint8_t>{0x06});  // no repeated TX
+}
+{
+  // A write late in an override can leave a real same-register cooldown when
+  // the safeguard expires. The queued restoration must wait out all 60 seconds.
+  reset_all();
+  TestHW hw;
+  boot_one(hw);
+  hw.on_value(47011, 0.0f);
+  hw.on_value(47011, 5.0f);
+  stub_millis = 50000;
+  hw.record_bus_success_();
+  assert(hw.queue_write(47011, 6) == QueueResult::ENQUEUED);
+  drive_write_slot(hw);
+  assert_last_tx_write(47011, 6);
+  assert(hw.writes_.is_cooling_down(47011, stub_millis));
+
+  stub_millis = 60000;
+  hw.loop();
+  assert(hw.safeguards_[0].timer.latched());
+  assert(hw.safeguards_[0].restore == RestorePhase::QUEUED);
+  drive_write_slot(hw);
+  assert(stub_tx_bytes == std::vector<uint8_t>{0x06});
+  assert(hw.writes_.size() == 1);
+  stub_millis = 109999;
+  drive_write_slot(hw);
+  assert(stub_tx_bytes == std::vector<uint8_t>{0x06});
+  stub_millis = 110000;
+  drive_write_slot(hw);
+  assert_last_tx_write(47011, 0);
+}
+""", MARK, {"esphome/components/uart/uart.h": TX_UART_STUB})
+
+
+def test_restore_rejection_timeout_and_manual_retry():
+    _compile_and_run(r"""
+{
+  reset_all();
+  TestHW hw;
+  boot_one(hw);
+  hw.on_value(47011, 0.0f);
+  hw.on_value(47011, 5.0f);
+  stub_millis = 60000;
+  hw.loop();
+  drive_write_slot(hw);
+  assert_last_tx_write(47011, 0);
+  assert(hw.safeguards_[0].restore == RestorePhase::SENT);
+
+  reject_last_write(hw);
+  assert(hw.safeguards_[0].restore == RestorePhase::FAILED);
+  assert(hw.safeguards_[0].timer.latched());
+  stub_millis += 1000;
+  hw.loop();
+  assert(hw.writes_.empty());  // transmitted failures never auto-retry
+
+  assert(hw.safeguard_recovery_action(47011) == SafeguardRecoveryResult::RETRY_QUEUED);
+  assert(hw.safeguards_[0].restore == RestorePhase::QUEUED);
+  assert(hw.safeguards_[0].timer.latched());
+  assert(hw.writes_.size() == 1);
+  assert(hw.safeguard_recovery_action(47011) == SafeguardRecoveryResult::BUSY);
+  assert(hw.writes_.size() == 1);
+  drive_write_slot(hw);
+  assert_last_tx_write(47011, 0);
+  assert(hw.safeguards_[0].restore == RestorePhase::SENT);
+
+  stub_millis += 59999;
+  hw.loop();
+  assert(hw.safeguards_[0].restore == RestorePhase::SENT);
+  stub_millis += 1;
+  hw.loop();
+  assert(hw.safeguards_[0].restore == RestorePhase::FAILED);
+  assert(hw.writes_.empty());
+  stub_millis += 1000;
+  hw.loop();
+  assert(hw.safeguards_[0].restore == RestorePhase::FAILED);
+  assert(hw.writes_.empty());
+}
+""", MARK, {"esphome/components/uart/uart.h": TX_UART_STUB})
+
+
+def test_manual_reset_requires_fresh_safe_readback():
+    _compile_and_run(r"""
+{
+  reset_all();
+  TestHW hw;
+  boot_one(hw, 47011, 0, 60, true);
+  hw.on_value(47011, 0.0f);
+  assert(hw.safeguards_[0].timer.latched());  // fallback alone never resets
+
+  hw.disable_control();
+  assert(hw.safeguard_recovery_action(47011) == SafeguardRecoveryResult::UNAUTHORIZED);
+  assert(hw.safeguards_[0].timer.latched());
+  hw.grant_ = valid_grant("F750");
+  hw.grant_present_ = true;
+  assert(hw.control_enabled());
+
+  stub_millis = 120000;
+  assert(!hw.bus_healthy());
+  assert(hw.safeguard_recovery_action(47011) == SafeguardRecoveryResult::NOT_READY);
+  assert(hw.safeguards_[0].timer.latched());
+
+  hw.record_bus_success_();
+  assert(hw.activate_model_("F1345"));
+  assert(hw.safeguard_recovery_action(47011) == SafeguardRecoveryResult::UNAUTHORIZED);
+  assert(hw.safeguards_[0].timer.latched());
+  assert(hw.activate_model_("F750"));
+  hw.grant_ = valid_grant("F750");
+  hw.grant_present_ = true;
+  hw.record_bus_success_();
+
+  hw.on_value(47011, 5.0f);
+  assert(hw.safeguard_recovery_action(47011) == SafeguardRecoveryResult::BUSY);
+  assert(hw.safeguards_[0].timer.latched());
+  assert(load_safeguards_nvs().entries[0].latched == 1);
+
+  hw.on_value(47011, 0.0f);
+  stub_pref_save_fail_type = HW_SAFEGUARD_TYPE;
+  assert(hw.safeguard_recovery_action(47011) == SafeguardRecoveryResult::SAVE_FAILED);
+  assert(hw.safeguards_[0].timer.latched());
+  stub_pref_save_fail_type = 0;
+  assert(hw.safeguard_recovery_action(47011) == SafeguardRecoveryResult::RESET);
+  assert(!hw.safeguards_[0].timer.latched());
+  assert(hw.safeguards_[0].timer.phase() == SafeguardPhase::SAFE);
+  assert(load_safeguards_nvs().entries[0].latched == 0);
+  assert(hw.queue_write(47011, 5) == QueueResult::ENQUEUED);
+}
+{
+  reset_all();
+  TestHW hw;
+  boot_one(hw);
+  hw.on_value(47011, 0.0f);
+  assert(hw.safeguard_recovery_action(47011) == SafeguardRecoveryResult::NOT_LATCHED);
+}
+""", MARK, {"esphome/components/uart/uart.h": TX_UART_STUB})
+
+
+def test_diagnostics_publish_only_on_change():
+    _compile_and_run(r"""
+{
+  reset_all();
+  TestHW hw;
+  boot_one(hw);
+  text_sensor::TextSensor *status = find_text("Heat Offset S1 Safeguard");
+  button::Button *reset = find_button("Reset Heat Offset S1 Safeguard");
+  assert(status != nullptr && reset != nullptr);
+  assert(App.text_sensor_fields.size() == 1);
+  assert(App.text_sensor_fields[0] ==
+         ((uint32_t) ENTITY_CATEGORY_DIAGNOSTIC << ENTITY_FIELD_ENTITY_CATEGORY_SHIFT));
+  assert(status->publish_count == 1 && status->state == "waiting for readback");
+  hw.loop();
+  hw.loop();
+  assert(status->publish_count == 1);
+
+  hw.on_value(47011, 0.0f);
+  assert(status->publish_count == 2 && status->state == "safe");
+  hw.loop();
+  assert(status->publish_count == 2);
+  hw.on_value(47011, 5.0f);
+  assert(status->publish_count == 3 && status->state == "override active");
+  stub_millis = 30000;
+  hw.loop();
+  assert(status->publish_count == 3);  // countdown is not an HA text state
+
+  stub_millis = 60000;
+  hw.loop();
+  assert(status->publish_count == 4 && status->state == "latched: restore queued");
+  drive_write_slot(hw);
+  assert(status->publish_count == 5 && status->state == "latched: restore sent");
+  reject_last_write(hw);
+  assert(status->publish_count == 6 && status->state == "latched: restore failed");
+  hw.on_value(47011, 0.0f);
+  assert(status->publish_count == 7 && status->state == "latched: reset available");
+  reset->press();
+  assert(status->publish_count == 8 && status->state == "safe");
+  assert(!hw.safeguards_[0].timer.latched());
+  hw.loop();
+  hw.loop();
+  assert(status->publish_count == 8);
+}
+""", MARK, {"esphome/components/uart/uart.h": TX_UART_STUB})
+
+
+def test_restore_full_queue_retries_without_failure():
+    _compile_and_run(r"""
+{
+  reset_all();
+  TestHW hw;
+  boot_one(hw);
+  hw.on_value(47011, 0.0f);
+  hw.on_value(47011, 5.0f);
+  const uint16_t addrs[4] = {47041, 47370, 47371, 47387};
+  for (uint16_t addr : addrs)
+    assert(hw.writes_.enqueue(addr, 1, true, false, WriteSource::SAFEGUARD_RESTORE)
+           == QueueResult::ENQUEUED);
+  assert(hw.writes_.size() == WriteQueue::kMaxPending);
+
+  stub_millis = 60000;
+  hw.loop();
+  assert(hw.safeguards_[0].timer.latched());
+  assert(hw.safeguards_[0].restore == RestorePhase::IDLE);
+  assert(hw.writes_.size() == WriteQueue::kMaxPending);
+  stub_millis = 60999;
+  hw.loop();
+  assert(hw.safeguards_[0].restore == RestorePhase::IDLE);
+  hw.writes_.pop_failed();  // make one slot available
+  stub_millis = 61000;
+  hw.loop();
+  assert(hw.safeguards_[0].restore == RestorePhase::QUEUED);
+  assert(hw.writes_.size() == WriteQueue::kMaxPending);
+}
+""", MARK, {"esphome/components/uart/uart.h": TX_UART_STUB})
+
+
+def test_restore_policy_denial_before_tx_stays_pending():
+    _compile_and_run(r"""
+{
+  // A bus/policy race after pop_ready() is a pending delay, not a failed TX.
+  reset_all();
+  TestHW hw;
+  boot_one(hw);
+  hw.on_value(47011, 0.0f);
+  hw.on_value(47011, 5.0f);
+  stub_millis = 60000;
+  hw.loop();
+  assert(hw.safeguards_[0].restore == RestorePhase::QUEUED);
+  stub_millis = 120000;
+  drive_write_slot(hw);
+  assert(stub_tx_bytes == std::vector<uint8_t>{0x06});
+  assert(hw.safeguards_[0].restore == RestorePhase::IDLE);
+  assert(hw.writes_.empty());
+  stub_millis += 1000;
+  hw.record_bus_success_();
+  hw.loop();
+  assert(hw.safeguards_[0].restore == RestorePhase::QUEUED);
+}
+{
+  // CONTROL revocation drains the queue too; it must not strand restore=QUEUED.
+  reset_all();
+  TestHW revoked;
+  boot_one(revoked);
+  revoked.on_value(47011, 0.0f);
+  revoked.on_value(47011, 5.0f);
+  stub_millis = 60000;
+  revoked.loop();
+  assert(revoked.safeguards_[0].restore == RestorePhase::QUEUED);
+  revoked.disable_control();
+  assert(revoked.writes_.empty());
+  assert(revoked.safeguards_[0].restore == RestorePhase::IDLE);
+  revoked.grant_ = valid_grant("F750");
+  revoked.grant_present_ = true;
+  stub_millis += 1000;
+  revoked.record_bus_success_();
+  revoked.loop();
+  assert(revoked.safeguards_[0].restore == RestorePhase::QUEUED);
+}
+""", MARK, {"esphome/components/uart/uart.h": TX_UART_STUB})
+
+
+def test_latch_preserved_on_edit_after_save_failure():
+    _compile_and_run(r"""
+{
+  reset_all();
+  TestHW hw;
+  boot_one(hw);
+  hw.on_value(47011, 0.0f);
+  hw.on_value(47011, 5.0f);
+  stub_pref_save_fail_type = HW_SAFEGUARD_TYPE;
+  stub_millis = 60000;
+  hw.loop();
+  assert(hw.safeguards_[0].timer.latched());
+  assert(load_safeguards_nvs().entries[0].latched == 0);
+
+  // The runtime latch is authoritative when a later config edit succeeds.
+  stub_pref_save_fail_type = 0;
+  SafeguardConfig edited[1] = {{47011, 2, 120}};
+  assert(hw.save_safeguards(edited, 1));
+  HeatWhisperSafeguards saved = load_safeguards_nvs();
+  assert(saved.entries[0].fallback_raw == 2 && saved.entries[0].timeout_sec == 120);
+  assert(saved.entries[0].latched == 1);
+  assert(hw.safeguards_[0].timer.latched());
 }
 """, MARK, {"esphome/components/uart/uart.h": TX_UART_STUB})

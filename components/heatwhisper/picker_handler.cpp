@@ -54,15 +54,16 @@ void HeatWhisperComponent::snapshot_for_picker(PickerSnapshot *out) const {
       s.phase = rt->timer.phase();
       s.remaining_sec = rt->timer.remaining_seconds(now_ms);
       s.latched = rt->timer.latched();
+      s.restore = rt->restore;
       s.reset_available = rt->timer.latched() && rt->timer.has_observation() &&
                           rt->timer.observed_raw() == rt->fallback_raw;
     } else {
       s.active = false;
       s.phase = e.latched ? SafeguardPhase::LATCHED : SafeguardPhase::UNINITIALIZED;
       s.latched = e.latched != 0;
+      s.restore = RestorePhase::IDLE;
       s.reset_available = false;
     }
-    s.restore = RestorePhase::IDLE;
     s.persist_failed = safeguard_persist_failed_;
   }
 }

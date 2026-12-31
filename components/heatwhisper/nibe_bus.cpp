@@ -106,7 +106,9 @@ void HeatWhisperComponent::on_frame_(const uint8_t *f, uint8_t n) {
     if (writes_.pop_ready(now, &w)) {
       if (!register_write_allowed(w.addr)) {
         if (w.dedupe) writes_.clear_cooldown(w.addr);
-        {
+        if (w.source == WriteSource::SAFEGUARD_RESTORE) {
+          on_safeguard_restore_failed_(w.addr, now, false);
+        } else {
           HW_STATE_LOCK();
           write_status_.begin(w.addr, w.raw, w.dedupe);
           write_status_.failed();
@@ -138,6 +140,7 @@ void HeatWhisperComponent::on_frame_(const uint8_t *f, uint8_t n) {
       uint8_t o[10];
       nibe::encode_write(w.addr, w.raw, o);
       tx_(o, 10);
+      if (w.source == WriteSource::SAFEGUARD_RESTORE) on_safeguard_restore_sent_(w.addr, now);
       push_priority_poll_(w.addr);
       {
         HW_STATE_LOCK();
@@ -207,6 +210,7 @@ void HeatWhisperComponent::on_frame_(const uint8_t *f, uint8_t n) {
       }
       if (f[5] == 0) {
         writes_.clear_cooldown(waddr);
+        on_safeguard_restore_failed_(waddr, millis(), true);
         ESP_LOGW("heatwhisper", "Pump rejected 0x6B write (0x6C status=0x00) for addr %u",
                  (unsigned) waddr);
       }
@@ -249,6 +253,7 @@ void HeatWhisperComponent::on_value(uint16_t addr, float v) {
     HW_STATE_LOCK();
     write_status_.confirmed(addr, raw);
   }
+  observe_safeguard_(addr, raw, millis());
   publish_write_diagnostics_();
   for (auto *s : sensors_) {
     if (s->get_register() == addr) {

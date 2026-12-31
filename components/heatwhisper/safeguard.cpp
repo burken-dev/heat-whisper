@@ -115,6 +115,7 @@ bool HeatWhisperComponent::commit_safeguards_(const HeatWhisperSafeguards &candi
 
 // Re-persist the current saved config (Task 4 live-latch extension point).
 bool HeatWhisperComponent::persist_safeguards_() {
+  HW_SAFEGUARD_SAVE_LOCK();
   HeatWhisperSafeguards current{};
   {
     HW_STATE_LOCK();
@@ -123,7 +124,23 @@ bool HeatWhisperComponent::persist_safeguards_() {
   return commit_safeguards_(current);
 }
 
+bool HeatWhisperComponent::persist_safeguard_latch_(uint16_t addr, bool latched) {
+  HW_SAFEGUARD_SAVE_LOCK();
+  HeatWhisperSafeguards next{};
+  {
+    HW_STATE_LOCK();
+    next = saved_safeguards_;
+  }
+  for (uint16_t i = 0; i < next.count; i++) {
+    if (next.entries[i].addr != addr) continue;
+    next.entries[i].latched = latched ? 1 : 0;
+    return commit_safeguards_(next);
+  }
+  return false;
+}
+
 bool HeatWhisperComponent::save_safeguards(const SafeguardConfig *entries, uint16_t count) {
+  HW_SAFEGUARD_SAVE_LOCK();
   if (count > kMaxSafeguardEntries) return false;
 
   // count 0 clears the record; permitted with entries == nullptr and even
@@ -169,6 +186,10 @@ bool HeatWhisperComponent::save_safeguards(const SafeguardConfig *entries, uint1
           latched = 1;
           break;
         }
+      }
+      HW_STATE_LOCK();
+      for (const auto &rt : safeguards_) {
+        if (rt.addr == e.addr && rt.timer.latched()) latched = 1;
       }
     }
     next.entries[i].latched = latched;
@@ -247,6 +268,7 @@ void HeatWhisperComponent::load_safeguards_() {
 }
 
 bool HeatWhisperComponent::prune_safeguards_for_selection_() {
+  HW_SAFEGUARD_SAVE_LOCK();
   HeatWhisperSafeguards cur{};
   HeatWhisperSelection sel{};
   bool has_sel = false;
@@ -275,6 +297,224 @@ bool HeatWhisperComponent::prune_safeguards_for_selection_() {
   if (w == cur.count) return true;  // nothing to prune
   next.count = w;
   return commit_safeguards_(next);
+}
+
+void HeatWhisperComponent::observe_safeguard_(uint16_t addr, int32_t raw, uint32_t now_ms) {
+  bool newly_latched = false;
+  bool cancel_restore = false;
+  {
+    HW_STATE_LOCK();
+    for (auto &rt : safeguards_) {
+      if (rt.addr != addr) continue;
+      newly_latched = rt.timer.observe(raw, now_ms);
+      if (rt.timer.latched() && raw == rt.fallback_raw) {
+        rt.restore = RestorePhase::IDLE;
+        rt.restore_delayed = false;
+        cancel_restore = true;
+      }
+      break;
+    }
+  }
+  if (cancel_restore) writes_.cancel_safeguard_restore(addr);
+  if (newly_latched) {
+    ESP_LOGW("heatwhisper", "Safeguard latched register %u after unknown or continuous override", addr);
+    (void) persist_safeguard_latch_(addr, true);
+  }
+  publish_safeguard_diagnostics_();
+}
+
+QueueResult HeatWhisperComponent::queue_safeguard_restore_(SafeguardRuntime &rt, uint32_t now_ms) {
+  QueueResult res = queue_write(rt.addr, rt.fallback_raw, true, WriteSource::SAFEGUARD_RESTORE);
+  const bool accepted = res == QueueResult::ENQUEUED || res == QueueResult::COALESCED ||
+                        res == QueueResult::EVICTED_OLDEST || res == QueueResult::SKIPPED_DUPE;
+  const bool satisfied = res == QueueResult::CANCELLED || res == QueueResult::SKIPPED_NOOP;
+  if (satisfied) writes_.cancel_safeguard_restore(rt.addr);
+  {
+    HW_STATE_LOCK();
+    rt.restore = accepted ? RestorePhase::QUEUED : RestorePhase::IDLE;
+    rt.restore_delayed = !accepted;
+    rt.restore_retry_since_ms = now_ms;
+  }
+  return res;
+}
+
+void HeatWhisperComponent::tick_safeguards_(uint32_t now_ms) {
+  for (auto &rt : safeguards_) {
+    bool newly_latched = false;
+    {
+      HW_STATE_LOCK();
+      newly_latched = rt.timer.tick(now_ms);
+    }
+    if (newly_latched) {
+      ESP_LOGW("heatwhisper", "Safeguard timeout latched register %u", rt.addr);
+      (void) persist_safeguard_latch_(rt.addr, true);
+    }
+
+    bool confirmation_timeout = false;
+    {
+      HW_STATE_LOCK();
+      if (rt.restore == RestorePhase::SENT &&
+          static_cast<uint32_t>(now_ms - rt.restore_sent_ms) >= kWriteConfirmTimeoutMs) {
+        rt.restore = RestorePhase::FAILED;
+        rt.restore_delayed = false;
+        confirmation_timeout = true;
+      }
+    }
+    if (confirmation_timeout) {
+      ESP_LOGW("heatwhisper", "Safeguard restoration for register %u was not confirmed", rt.addr);
+      continue;
+    }
+
+    bool attempt = false;
+    {
+      HW_STATE_LOCK();
+      if (rt.timer.latched() && rt.timer.has_observation() &&
+          rt.timer.observed_raw() != rt.fallback_raw && rt.restore == RestorePhase::IDLE) {
+        if (!rt.restore_delayed ||
+            static_cast<uint32_t>(now_ms - rt.restore_retry_since_ms) >= 1000) {
+          rt.restore_delayed = false;
+          attempt = true;
+        }
+      }
+    }
+    if (!attempt) continue;
+    if (!register_write_allowed(rt.addr)) {
+      HW_STATE_LOCK();
+      rt.restore_delayed = true;
+      rt.restore_retry_since_ms = now_ms;
+      continue;
+    }
+    (void) queue_safeguard_restore_(rt, now_ms);
+  }
+  publish_safeguard_diagnostics_();
+}
+
+void HeatWhisperComponent::on_safeguard_restore_sent_(uint16_t addr, uint32_t now_ms) {
+  {
+    HW_STATE_LOCK();
+    for (auto &rt : safeguards_) {
+      if (rt.addr != addr || rt.restore != RestorePhase::QUEUED) continue;
+      rt.restore = RestorePhase::SENT;
+      rt.restore_sent_ms = now_ms;
+      rt.restore_delayed = false;
+      break;
+    }
+  }
+  publish_safeguard_diagnostics_();
+}
+
+void HeatWhisperComponent::on_safeguard_restore_failed_(uint16_t addr, uint32_t now_ms,
+                                                        bool transmitted) {
+  {
+    HW_STATE_LOCK();
+    for (auto &rt : safeguards_) {
+      if (rt.addr != addr) continue;
+      if (transmitted && rt.restore == RestorePhase::SENT) {
+        rt.restore = RestorePhase::FAILED;
+        rt.restore_delayed = false;
+      } else if (!transmitted && rt.restore == RestorePhase::QUEUED) {
+        rt.restore = RestorePhase::IDLE;
+        rt.restore_delayed = true;
+        rt.restore_retry_since_ms = now_ms;
+      }
+      break;
+    }
+  }
+  publish_safeguard_diagnostics_();
+}
+
+SafeguardRecoveryResult HeatWhisperComponent::safeguard_recovery_action(uint16_t addr) {
+  SafeguardRuntime *rt = nullptr;
+  bool blocked = false;
+  {
+    HW_STATE_LOCK();
+    for (auto &candidate : safeguards_) {
+      if (candidate.addr == addr) {
+        rt = &candidate;
+        break;
+      }
+    }
+    for (uint16_t b : safeguard_blocked_) {
+      if (b == addr) blocked = true;
+    }
+  }
+  if (rt == nullptr) return blocked ? SafeguardRecoveryResult::NOT_READY
+                                    : SafeguardRecoveryResult::NOT_LATCHED;
+
+  bool latched = false, has_observation = false, safe_observation = false;
+  RestorePhase restore = RestorePhase::IDLE;
+  {
+    HW_STATE_LOCK();
+    latched = rt->timer.latched();
+    has_observation = rt->timer.has_observation();
+    safe_observation = has_observation && rt->timer.observed_raw() == rt->fallback_raw;
+    restore = rt->restore;
+  }
+  if (!latched) return SafeguardRecoveryResult::NOT_LATCHED;
+  if (!has_observation) return SafeguardRecoveryResult::NOT_READY;
+  if (!safe_observation && restore != RestorePhase::FAILED) return SafeguardRecoveryResult::BUSY;
+
+  auto policy_result = [this, addr]() {
+    if (!control_enabled() || model_reboot_required() || !model_known())
+      return SafeguardRecoveryResult::UNAUTHORIZED;
+    if (!bus_healthy()) return SafeguardRecoveryResult::NOT_READY;
+    if (!register_write_allowed(addr)) return SafeguardRecoveryResult::UNAUTHORIZED;
+    return SafeguardRecoveryResult::RESET;
+  };
+  SafeguardRecoveryResult policy = policy_result();
+  if (policy != SafeguardRecoveryResult::RESET) return policy;
+
+  if (safe_observation) {
+    if (!persist_safeguard_latch_(addr, false)) {
+      publish_safeguard_diagnostics_();
+      return SafeguardRecoveryResult::SAVE_FAILED;
+    }
+    {
+      HW_STATE_LOCK();
+      (void) rt->timer.clear_latch();
+      rt->restore = RestorePhase::IDLE;
+      rt->restore_delayed = false;
+    }
+    writes_.cancel_safeguard_restore(addr);
+    publish_safeguard_diagnostics_();
+    return SafeguardRecoveryResult::RESET;
+  }
+
+  QueueResult res = queue_safeguard_restore_(*rt, millis());
+  publish_safeguard_diagnostics_();
+  if (res == QueueResult::ENQUEUED || res == QueueResult::COALESCED ||
+      res == QueueResult::EVICTED_OLDEST || res == QueueResult::SKIPPED_DUPE) {
+    return SafeguardRecoveryResult::RETRY_QUEUED;
+  }
+  if (res == QueueResult::DROPPED_UNAUTHORIZED || res == QueueResult::DROPPED_UNWRITABLE ||
+      res == QueueResult::DROPPED_LATCHED) {
+    return SafeguardRecoveryResult::UNAUTHORIZED;
+  }
+  if (res == QueueResult::CANCELLED || res == QueueResult::SKIPPED_NOOP)
+    return SafeguardRecoveryResult::NOT_READY;
+  return SafeguardRecoveryResult::BUSY;
+}
+
+void HeatWhisperComponent::publish_safeguard_diagnostics_() {
+  for (auto &rt : safeguards_) {
+    const char *status = nullptr;
+    {
+      HW_STATE_LOCK();
+      bool observation = rt.timer.has_observation();
+      if (rt.timer.latched())
+        observation = observation && rt.timer.observed_raw() == rt.fallback_raw;
+      status = safeguard_status_text(rt.timer.phase(), rt.restore, observation,
+                                     safeguard_persist_failed_);
+      if (rt.published_status == status) continue;
+      rt.published_status = status;
+    }
+    for (const auto &entity : safeguard_status_sensors_) {
+      if (entity.first == rt.addr && entity.second != nullptr) {
+        entity.second->publish_state(status);
+        break;
+      }
+    }
+  }
 }
 
 }  // namespace heatwhisper
