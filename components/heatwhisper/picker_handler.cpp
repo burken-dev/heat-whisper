@@ -49,7 +49,8 @@ void HeatWhisperComponent::snapshot_for_picker(PickerSnapshot *out) const {
         break;
       }
     }
-    if (rt != nullptr) {
+    if (rt != nullptr && rt->fallback_raw == e.fallback_raw &&
+        rt->timeout_sec == e.timeout_sec) {
       s.active = true;
       s.phase = rt->timer.phase();
       s.remaining_sec = rt->timer.remaining_seconds(now_ms);
@@ -825,6 +826,10 @@ void HeatWhisperPickerHandler::handle_mode_save_(AsyncWebServerRequest *request)
 }
 void HeatWhisperPickerHandler::handle_safeguards_save_(AsyncWebServerRequest *request) {
   if (!this->require_post_access_(request, true)) return;
+  if (!request->hasArg("safeguards")) {
+    request->send(400, "text/plain", "missing safeguards");
+    return;
+  }
   std::string csv = request_arg_(request, "safeguards");
   bool non_empty = false;
   for (char c : csv) {
@@ -848,9 +853,7 @@ void HeatWhisperPickerHandler::handle_safeguards_save_(AsyncWebServerRequest *re
   std::string bad;
   auto err = parse_safeguards_csv(
       csv,
-      [this](uint16_t a) {
-        return this->parent_->meta_for(a) != nullptr || safeguard_template_for(a) != nullptr;
-      },
+      [this](uint16_t a) { return this->parent_->meta_for(a) != nullptr; },
       cmd->safeguards, &cmd->safeguard_count, kMaxSelectionSlots, &bad);
   if (err != SafeguardParseError::OK) {
     if (err == SafeguardParseError::TOO_MANY) {

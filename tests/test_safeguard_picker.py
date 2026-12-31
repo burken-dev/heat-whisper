@@ -290,6 +290,11 @@ int main() {
                     "\"state\":\"waiting for readback\",\"remaining\":0,"
                     "\"latched\":0,\"reset\":0,\"persist_failed\":0}") != std::string::npos);
 
+    // Missing form field is rejected, while explicit empty remains a clear-all.
+    assert(p.post("/heatwhisper/safeguards/save", {}) == 400);
+    assert(p.last_body_ == "missing safeguards");
+    rec = stored_safeguards();
+    assert(rec.version == 1 && rec.count == 3);
     assert(p.post("/heatwhisper/safeguards/save", {{"safeguards", ""}}) == 200);
     rec = stored_safeguards();
     assert(rec.version == 0 && rec.count == 0);
@@ -348,6 +353,12 @@ int main() {
     stub_pref_save_fail_type = HW_SAFEGUARD_TYPE;
     assert(p.post("/heatwhisper/safeguards/save", {{"safeguards", "47011:5:60"}}) == 500);
     assert(p.last_body_ == "save failed");
+    {
+      std::string j = p.list_json();
+      std::string r11 = json_row(j, "\"a\":47011");
+      assert(r11.find("\"active\":0") != std::string::npos);
+      assert(r11.find("\"persist_failed\":1") != std::string::npos);
+    }
     stub_pref_save_fail_type = 0;
     assert_unchanged();
 
@@ -457,6 +468,69 @@ int main() {
                     "\"latched\":1,\"reset\":0,\"persist_failed\":0}") != std::string::npos);
   }
 
+  // 5b. Editing an active safeguard awaits restart and never reports new config active.
+  {
+    reset_all();
+    TestHW hw;
+    boot_control(hw, {47011});
+    TestPicker p(&hw);
+    assert(p.post("/heatwhisper/safeguards/save", {{"safeguards", "47011:0:1"}}) == 200);
+    reset_app();
+    TestHW active;
+    boot_control(active, {47011});
+    TestPicker ap(&active);
+    assert(active.safeguards_.size() == 1);
+    active.observe_safeguard_(47011, 0, stub_millis);
+    {
+      std::string j = ap.list_json();
+      std::string r11 = json_row(j, "\"a\":47011");
+      assert(r11.find("\"sg\":{\"fallback\":0,\"timeout\":60,\"active\":1,"
+                      "\"state\":\"safe\",\"remaining\":0,\"latched\":0,"
+                      "\"reset\":0,\"persist_failed\":0}") != std::string::npos);
+    }
+    assert(ap.post("/heatwhisper/safeguards/save", {{"safeguards", "47011:5:2"}}) == 200);
+    HeatWhisperSafeguards rec = stored_safeguards();
+    const SafeguardStoredEntry *e11 = entry_for(rec, 47011);
+    assert(e11 != nullptr && e11->fallback_raw == 5 && e11->timeout_sec == 120);
+    assert(active.safeguards_.size() == 1);
+    assert(active.safeguards_[0].fallback_raw == 0);
+    assert(active.safeguards_[0].timeout_sec == 60);
+    {
+      std::string j = ap.list_json();
+      std::string r11 = json_row(j, "\"a\":47011");
+      assert(r11.find("\"sg\":{\"fallback\":5,\"timeout\":120,\"active\":0,"
+                      "\"state\":\"waiting for readback\",\"remaining\":0,"
+                      "\"latched\":0,\"reset\":0,\"persist_failed\":0}") != std::string::npos);
+      assert(r11.find("\"active\":1") == std::string::npos);
+    }
+    reset_app();
+    TestHW restarted;
+    boot_control(restarted, {47011});
+    TestPicker rp(&restarted);
+    {
+      std::string j = rp.list_json();
+      std::string r11 = json_row(j, "\"a\":47011");
+      assert(r11.find("\"sg\":{\"fallback\":5,\"timeout\":120,\"active\":1,"
+                      "\"state\":\"waiting for readback\",\"remaining\":0,"
+                      "\"latched\":0,\"reset\":0,\"persist_failed\":0}") != std::string::npos);
+    }
+
+    // Edit while actively latched preserves persisted latch but awaits restart.
+    reset_all();
+    TestHW lhw;
+    boot_latched(lhw, 47011, 0, 60);
+    TestPicker lp(&lhw);
+    lhw.observe_safeguard_(47011, 5, stub_millis);
+    assert(lp.post("/heatwhisper/safeguards/save", {{"safeguards", "47011:5:2"}}) == 200);
+    {
+      std::string j = lp.list_json();
+      std::string r11 = json_row(j, "\"a\":47011");
+      assert(r11.find("\"active\":0") != std::string::npos);
+      assert(r11.find("\"latched\":1,\"reset\":0") != std::string::npos);
+      assert(r11.find("\"active\":1") == std::string::npos);
+    }
+  }
+
   // 6. Reset route maps every recovery result truthfully.
   {
     // Missing CSRF / bad addr validation.
@@ -528,6 +602,13 @@ int main() {
     boot_latched(reset_hw, 47011, 0, 60);
     reset_hw.observe_safeguard_(47011, 0, stub_millis);
     TestPicker rp(&reset_hw);
+    {
+      std::string j = rp.list_json();
+      std::string r11 = json_row(j, "\"a\":47011");
+      assert(r11.find("\"active\":1") != std::string::npos);
+      assert(r11.find("\"state\":\"latched: reset available\"") != std::string::npos);
+      assert(r11.find("\"latched\":1,\"reset\":1") != std::string::npos);
+    }
     assert(rp.post("/heatwhisper/safeguards/reset", {{"addr", "47011"}}) == 200);
     assert(rp.last_body_ == "reset");
     assert(stored_safeguards().entries[0].latched == 0);
@@ -638,6 +719,22 @@ int main() {
     std::printf("missing escaped opts in %s\n", req.last_body_.c_str());
     return 1;
   }
+
+  // Template-only address (absent from active model metadata) fails in handler
+  // address validation rather than passing through as an invalid fallback.
+  hw.set_picker_unlocked(true);
+  AsyncWebServerRequest save;
+  save.method_ = HTTP_POST;
+  save.url_ = "/heatwhisper/safeguards/save";
+  save.args_["safeguards"] = "47011:0:1";
+  save.headers_["X-HeatWhisper-Request"] = "1";
+  handler.handleRequest(&save);
+  assert(save.last_code_ == 400);
+  if (save.last_body_.find("unknown register 47011") == std::string::npos ||
+      save.last_body_.find("invalid fallback") != std::string::npos) {
+    std::printf("unexpected template-only rejection: %s\n", save.last_body_.c_str());
+    return 1;
+  }
   printf("custom select escape harness ok\n");
   return 0;
 }
@@ -689,6 +786,7 @@ def test_safeguard_picker_source_contracts():
     save = picker.split("HeatWhisperPickerHandler::handle_safeguards_save_")[1] \
                 .split("HeatWhisperPickerHandler::handle_safeguard_reset_")[0]
     assert "require_post_access_(request, true)" in save
+    assert 'hasArg("safeguards")' in save
     assert "parse_safeguards_csv" in save
     assert "dispatch_cmd_" in save
     assert "save_safeguards" not in save
