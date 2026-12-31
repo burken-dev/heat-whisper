@@ -22,7 +22,7 @@
 - Built-in templates are exactly `{47011:0, 47041:1, 47370:1, 47371:1, 47387:1, 48132:0}` with no timeout; exclude `43005`.
 - Preserve the existing readback-only entity state behavior. Rejected external commands must not publish an optimistic value.
 - Use no new dependency, arbitrary automation engine, heartbeat, wall-clock requirement, or per-readback NVS write.
-- Keep the picker compressed below its existing 8192-byte test bound and regenerate `picker_ui.h` with the repository script.
+- Keep the picker compressed below its 10240-byte test bound (raised from 8192 to preserve readable source, original copy/styles, and accessibility) and regenerate `picker_ui.h` with the repository script.
 - Do not claim hardware verification from host tests. The hardware checklist must be executed separately before release claims.
 
 ## Review Focus
@@ -448,7 +448,7 @@ Run: `python3 scripts/build_picker_ui.py --check`
 
 Run: `python3 -m pytest tests/test_safeguard_picker.py tests/test_safety.py tests/test_web_flasher.py -v`
 
-Expected: all PASS; decompressed `picker_ui.h` exactly equals `picker.html` and remains below 8192 compressed bytes.
+Expected: all PASS; decompressed `picker_ui.h` exactly equals `picker.html` and remains below 10240 compressed bytes.
 
 - [ ] **Step 5: Commit**
 
