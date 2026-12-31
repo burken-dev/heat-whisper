@@ -28,7 +28,8 @@ inline std::map<uint32_t, std::vector<uint8_t>> &stub_pref_store() {
   static std::map<uint32_t, std::vector<uint8_t>> store;
   return store;
 }
-inline bool stub_pref_save_fails = false;
+inline bool stub_pref_save_fails = false;        // fail every save
+inline uint32_t stub_pref_save_fail_type = 0;    // fail saves of this exact type
 class ESPPreferenceObject {
  public:
   uint32_t type_{0};
@@ -40,6 +41,7 @@ class ESPPreferenceObject {
   }
   template <typename T> bool save(const T *in) {
     if (stub_pref_save_fails) return false;
+    if (stub_pref_save_fail_type != 0 && type_ == stub_pref_save_fail_type) return false;
     auto &bytes = stub_pref_store()[type_];
     const auto *data = reinterpret_cast<const uint8_t *>(in);
     bytes.assign(data, data + sizeof(T));
@@ -80,9 +82,11 @@ using namespace esphome::heatwhisper;
 
 struct TestHW : HeatWhisperComponent {
   using HeatWhisperComponent::activate_model_;
+  using HeatWhisperComponent::on_frame_;
   using HeatWhisperComponent::record_bus_success_;
   using HeatWhisperComponent::writes_;
   using HeatWhisperComponent::safeguards_;
+  using HeatWhisperComponent::safeguard_blocked_;
   using HeatWhisperComponent::saved_safeguards_;
 };
 
@@ -94,6 +98,7 @@ struct TestHW : HeatWhisperComponent {
 [[maybe_unused]] static void reset_all() {
   stub_pref_store().clear();
   stub_pref_save_fails = false;
+  stub_pref_save_fail_type = 0;
   stub_millis = 0;
   reset_app();
 }
@@ -162,9 +167,12 @@ struct TestHW : HeatWhisperComponent {
 """
 
 
-def _compile_and_run(main_body, marker):
+def _compile_and_run(main_body, marker, overrides=None):
+    stubs = dict(STUBS)
+    if overrides:
+        stubs.update(overrides)
     with tempfile.TemporaryDirectory() as td:
-        for rel, content in STUBS.items():
+        for rel, content in stubs.items():
             path = os.path.join(td, rel)
             os.makedirs(os.path.dirname(path), exist_ok=True)
             with open(path, "w") as fh:
@@ -185,6 +193,31 @@ def _compile_and_run(main_body, marker):
 
 MARK = '  printf("safeguard runtime ok\\n");'
 OUT = "safeguard runtime ok"
+
+# Capture transmitted bytes so the pre-TX latch gate tests can distinguish an
+# ACK (0x06) from a real encoded NIBE write (10 bytes).
+TX_UART_STUB = r"""
+#pragma once
+#include <cstddef>
+#include <cstdint>
+#include <vector>
+#include "esphome/core/hal.h"
+namespace esphome {
+inline std::vector<uint8_t> stub_tx_bytes;
+namespace uart {
+class UARTDevice {
+ public:
+  virtual ~UARTDevice() = default;
+  void write_array(const uint8_t *data, size_t len) {
+    stub_tx_bytes.insert(stub_tx_bytes.end(), data, data + len);
+  }
+  void flush() {}
+  int available() { return 0; }
+  bool read_byte(uint8_t *) { return false; }
+};
+}  // namespace uart
+}  // namespace esphome
+"""
 
 
 def test_save_load_reboot_and_model_binding():
@@ -545,3 +578,194 @@ def test_nvs_save_failure_is_truthful():
   assert(snap_find(snap, 47011)->persist_failed);
 }
 """, MARK)
+
+
+def test_invalid_latched_entry_fails_closed():
+    _compile_and_run(r"""
+{
+  // A persisted latched entry whose fallback became invalid (catalog change)
+  // can no longer authorize a restoration but must still reject external writes.
+  reset_all();
+  HeatWhisperSafeguards r = rec1(47011, 1000, 60);  // 1000 outside [-10,10]
+  r.entries[0].latched = 1;
+  store_safeguards(r);
+  TestHW hw;
+  make_guardian(hw, "F750", {47011});
+  hw.record_bus_success_();
+  assert(hw.safeguards_.empty());                       // no restoration runtime
+  assert(hw.safeguard_blocked_.size() == 1 && hw.safeguard_blocked_[0] == 47011);
+  assert(!hw.safeguard_external_write_allowed(47011));  // fail closed
+  assert(hw.queue_write(47011, 5) == QueueResult::DROPPED_LATCHED);
+  assert(hw.writes_.empty());
+}
+{
+  // Same for a latched entry whose timeout became invalid.
+  reset_all();
+  HeatWhisperSafeguards r = rec1(47011, 0, 59);
+  r.entries[0].latched = 1;
+  store_safeguards(r);
+  TestHW hw;
+  make_guardian(hw, "F750", {47011});
+  hw.record_bus_success_();
+  assert(hw.safeguards_.empty());
+  assert(hw.safeguard_blocked_.size() == 1);
+  assert(!hw.safeguard_external_write_allowed(47011));
+}
+{
+  // An unlatched invalid entry is simply inactive: no restore, no gate.
+  reset_all();
+  store_safeguards(rec1(47011, 1000, 60));  // latched == 0
+  TestHW hw;
+  make_guardian(hw, "F750", {47011});
+  assert(hw.safeguards_.empty() && hw.safeguard_blocked_.empty());
+  assert(hw.safeguard_external_write_allowed(47011));
+}
+""", MARK)
+
+
+def test_prune_nvs_failure_is_truthful():
+    _compile_and_run(r"""
+{
+  reset_all();
+  TestHW hw;
+  make_guardian(hw, "F750", {47011, 47041});
+  SafeguardConfig e[2] = {{47011, 0, 60}, {47041, 1, 60}};
+  assert(hw.save_safeguards(e, 2));
+  assert(hw.saved_safeguards_.count == 2);
+
+  // Fail only safeguard NVS writes; the selection write still succeeds, then
+  // prune must fail the whole save_selection truthfully.
+  stub_pref_save_fail_type = HW_SAFEGUARD_TYPE;
+  uint16_t sel2[2] = {47011, 47041};  // 47041 becomes read-only -> prune required
+  assert(!hw.save_selection(sel2, 2, uint64_t{1} << 1));
+
+  // Saved safeguard config unchanged and consistent with NVS (no half-prune).
+  assert(hw.saved_safeguards_.count == 2);
+  HeatWhisperSafeguards rec = load_safeguards_nvs();
+  assert(rec.count == 2 && rec.entries[0].addr == 47011 && rec.entries[1].addr == 47041);
+  PickerSnapshot snap;
+  hw.snapshot_for_picker(&snap);
+  assert(snap.safeguard_count == 2);
+  const PickerSafeguardSnapshot *p = snap_find(snap, 47041);
+  assert(p != nullptr && p->persist_failed);
+}
+""", MARK)
+
+
+def test_clear_safeguards_without_active_model():
+    _compile_and_run(r"""
+{
+  // count 0 + nullptr clears the record even with no known active model.
+  reset_all();
+  TestHW hw;  // never setup: active_model() == nullptr
+  assert(hw.active_model() == nullptr);
+  assert(hw.save_safeguards(nullptr, 0));
+  HeatWhisperSafeguards rec = load_safeguards_nvs();
+  assert(rec.version == 0 && rec.count == 0);
+  assert(hw.saved_safeguards_.count == 0);
+}
+{
+  // Clearing with a known model also removes existing entries.
+  reset_all();
+  TestHW hw;
+  make_guardian(hw, "F750", {47011});
+  SafeguardConfig e[1] = {{47011, 0, 60}};
+  assert(hw.save_safeguards(e, 1));
+  assert(load_safeguards_nvs().count == 1);
+  assert(hw.save_safeguards(nullptr, 0));
+  assert(load_safeguards_nvs().count == 0);
+}
+""", MARK)
+
+
+def test_model_mismatch_does_not_seed_latch():
+    _compile_and_run(r"""
+{
+  reset_all();
+  TestHW hw;
+  make_guardian(hw, "F750", {47011});
+  SafeguardConfig e[1] = {{47011, 0, 60}};
+  assert(hw.save_safeguards(e, 1));
+  HeatWhisperSafeguards rec = load_safeguards_nvs();
+  rec.entries[0].latched = 1;
+  store_safeguards(rec);
+  reset_app();
+  TestHW f750;
+  make_guardian(f750, "F750", {47011});
+  assert(f750.saved_safeguards_.entries[0].latched == 1);
+
+  // Switch the active model without rebooting; a save for the new model must
+  // not carry the latch over from the F750-bound record.
+  assert(f750.activate_model_("F1345"));
+  SafeguardConfig e2[1] = {{47011, 2, 60}};
+  assert(f750.save_safeguards(e2, 1));
+  rec = load_safeguards_nvs();
+  assert(rec.count == 1 && std::strcmp(rec.model, "F1345") == 0);
+  assert(rec.entries[0].addr == 47011 && rec.entries[0].latched == 0);
+}
+""", MARK)
+
+
+def test_pre_tx_latch_gate_and_restore_policy():
+    _compile_and_run(r"""
+{
+  reset_all();
+  TestHW hw;
+  make_guardian(hw, "F750", {47041});
+  SafeguardConfig e[1] = {{47041, 1, 60}};
+  assert(hw.save_safeguards(e, 1));
+  reset_app();
+  TestHW ng;
+  make_guardian(ng, "F750", {47041});
+  ng.record_bus_success_();
+  assert(ng.safeguards_.size() == 1);
+
+  // SAFE: queue an external write while it is still allowed (pending, not yet TX).
+  ng.safeguards_[0].timer.observe(1, stub_millis);
+  assert(ng.safeguards_[0].timer.phase() == SafeguardPhase::SAFE);
+  assert(ng.queue_write(47041, 2) == QueueResult::ENQUEUED);
+  assert(ng.writes_.size() == 1);
+
+  // Latch before the write is transmitted.
+  ng.safeguards_[0].timer.observe(2, stub_millis);  // OVERRIDE
+  stub_millis += 60001;
+  assert(ng.safeguards_[0].timer.tick(stub_millis));  // LATCHED
+  assert(ng.safeguards_[0].timer.latched());
+
+  // Drive the 0x6B write slot: the pre-TX guard must drop the stale external
+  // write (ACK only, no encoded write) and release the per-register cooldown.
+  std::vector<uint8_t> slot = {0x5C, 0x00, 0x20, 0x6B, 0x00, 0x00};
+  slot.back() = nibe::calc_crc_5c(slot.data());
+  stub_tx_bytes.clear();
+  ng.on_frame_(slot.data(), (uint8_t) slot.size());
+  assert(ng.writes_.empty());
+  assert(stub_tx_bytes.size() == 1);  // ACK only
+  assert(!ng.writes_.is_cooling_down(47041, stub_millis));  // cooldown released
+
+  // A SAFEGUARD_RESTORE queued while latched bypasses only the latch gate and
+  // is actually encoded and transmitted.
+  assert(ng.queue_write(47041, 1, true, WriteSource::SAFEGUARD_RESTORE) == QueueResult::ENQUEUED);
+  stub_tx_bytes.clear();
+  ng.on_frame_(slot.data(), (uint8_t) slot.size());
+  uint8_t exp[10];
+  nibe::encode_write(47041, 1, exp);
+  assert(ng.writes_.empty());
+  assert(stub_tx_bytes == std::vector<uint8_t>(exp, exp + 10));
+}
+{
+  // SAFEGUARD_RESTORE still fails normal policy (stale bus here), before any
+  // latch consideration.
+  reset_all();
+  TestHW hw2;
+  make_guardian(hw2, "F750", {47041});
+  SafeguardConfig e2[1] = {{47041, 1, 60}};
+  assert(hw2.save_safeguards(e2, 1));
+  reset_app();
+  TestHW stale;
+  make_guardian(stale, "F750", {47041});
+  assert(!stale.bus_healthy());  // no record_bus_success_ yet
+  assert(stale.queue_write(47041, 1, true, WriteSource::SAFEGUARD_RESTORE)
+         == QueueResult::DROPPED_UNAUTHORIZED);
+  assert(stale.writes_.empty());
+}
+""", MARK, {"esphome/components/uart/uart.h": TX_UART_STUB})

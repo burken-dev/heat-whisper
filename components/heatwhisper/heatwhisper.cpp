@@ -104,8 +104,7 @@ bool HeatWhisperComponent::save_selection(const uint16_t *addrs, uint16_t n, uin
     saved_sel_ = s;
     has_saved_sel_ = true;
   }
-  prune_safeguards_for_selection_();
-  return true;
+  return prune_safeguards_for_selection_();
 }
 void HeatWhisperComponent::refresh_saved_selection_() {
   HeatWhisperSelection sel{};

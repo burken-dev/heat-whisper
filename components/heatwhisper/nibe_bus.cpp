@@ -118,7 +118,7 @@ void HeatWhisperComponent::on_frame_(const uint8_t *f, uint8_t n) {
       }
       // A safeguard may have latched after this external request was queued;
       // repeat the latch gate before encoding. SAFEGUARD_RESTORE passes this
-      // check (it already cleared register_write_allowed above).
+      // check (it already passed register_write_allowed above).
       if (w.source == WriteSource::EXTERNAL && !safeguard_external_write_allowed(w.addr)) {
         if (w.dedupe) writes_.clear_cooldown(w.addr);
         {

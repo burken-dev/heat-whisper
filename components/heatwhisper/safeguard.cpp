@@ -9,18 +9,32 @@ namespace esphome {
 namespace heatwhisper {
 
 namespace {
-constexpr uint16_t kMaxSafeguardEntries = 50;
+// Entry cap tied to the persisted layout and the selection-slot cap so they
+// cannot drift apart.
+constexpr uint16_t kMaxSafeguardEntries =
+    sizeof(HeatWhisperSafeguards{}.entries) / sizeof(HeatWhisperSafeguards{}.entries[0]);
+static_assert(kMaxSafeguardEntries == 50, "safeguard record entry cap");
+static_assert(kMaxSafeguardEntries == kMaxSelectionSlots, "safeguard entries match selection slots");
 
-// Select options are encoded as "raw:label;raw:label". Parse the leading
-// integer before each ':' and compare to the requested raw fallback (mirrors
-// parse_opts in heatwhisper.cpp).
+// Select options are encoded as "raw:label;raw:label". Match only an exact
+// non-negative decimal token (no leading whitespace or sign) before each ':'
+// against the requested raw fallback. Generated options are plain digits.
 bool select_declares_raw_(const char *opts, int32_t raw) {
-  if (opts == nullptr) return false;
+  if (opts == nullptr || raw < 0) return false;
   for (const char *p = opts; *p;) {
     const char *colon = std::strchr(p, ':');
     if (colon == nullptr) break;
-    if (colon > p && std::strtol(p, nullptr, 10) == static_cast<long>(raw)) {
-      return true;
+    if (colon > p) {
+      bool ok = true;
+      long v = 0;
+      for (const char *q = p; q < colon; q++) {
+        if (*q < '0' || *q > '9') {
+          ok = false;
+          break;
+        }
+        v = v * 10 + (*q - '0');
+      }
+      if (ok && v == static_cast<long>(raw)) return true;
     }
     p = colon + 1;
     while (*p && *p != ';') p++;
@@ -73,26 +87,56 @@ bool HeatWhisperComponent::safeguard_fallback_allowed(uint16_t addr, int32_t raw
 
 bool HeatWhisperComponent::safeguard_external_write_allowed(uint16_t addr) const {
   HW_STATE_LOCK();
+  for (uint16_t b : safeguard_blocked_) {
+    if (b == addr) return false;  // latched config is now invalid: fail closed
+  }
   for (const auto &e : safeguards_) {
     if (e.addr == addr) return e.timer.external_write_allowed();
   }
   return true;
 }
 
-bool HeatWhisperComponent::persist_safeguards_() {
+// Persist a candidate to NVS, then commit the in-memory saved config and the
+// persist-failure flag atomically under the lock. Snapshots (web thread) never
+// observe a candidate that NVS rejected; failure leaves the saved config
+// unchanged and only flips the failure flag.
+bool HeatWhisperComponent::commit_safeguards_(const HeatWhisperSafeguards &candidate) {
   ESPPreferenceObject pref =
       global_preferences->make_preference<HeatWhisperSafeguards>(HW_SAFEGUARD_TYPE, true);
-  bool ok = pref.save(&saved_safeguards_);
+  bool ok = pref.save(&candidate);
   if (ok) sync_preferences_();
-  safeguard_persist_failed_ = !ok;
+  {
+    HW_STATE_LOCK();
+    if (ok) saved_safeguards_ = candidate;
+    safeguard_persist_failed_ = !ok;
+  }
   return ok;
 }
 
+// Re-persist the current saved config (Task 4 live-latch extension point).
+bool HeatWhisperComponent::persist_safeguards_() {
+  HeatWhisperSafeguards current{};
+  {
+    HW_STATE_LOCK();
+    current = saved_safeguards_;
+  }
+  return commit_safeguards_(current);
+}
+
 bool HeatWhisperComponent::save_safeguards(const SafeguardConfig *entries, uint16_t count) {
+  if (count > kMaxSafeguardEntries) return false;
+
+  // count 0 clears the record; permitted with entries == nullptr and even
+  // without a known active model (nothing to validate or bind).
+  if (count == 0) {
+    HeatWhisperSafeguards cleared{};
+    cleared.version = 0;  // "no valid record"; same as ControlGrant invalidate
+    return commit_safeguards_(cleared);
+  }
+
+  if (entries == nullptr) return false;
   const HwModel *am = active_model();
   if (am == nullptr) return false;
-  if (count > kMaxSafeguardEntries) return false;
-  if (count > 0 && entries == nullptr) return false;
 
   HeatWhisperSafeguards next{};
   next.version = 1;
@@ -100,12 +144,14 @@ bool HeatWhisperComponent::save_safeguards(const SafeguardConfig *entries, uint1
   next.model[sizeof(next.model) - 1] = '\0';
   next.count = count;
 
-  // Carry latches forward by address from the currently saved record.
+  // Carry latches forward only when the previous record is bound to the same
+  // active model; latches are model-scoped and must not leak across models.
   HeatWhisperSafeguards prev{};
   {
     HW_STATE_LOCK();
     prev = saved_safeguards_;
   }
+  const bool same_model = std::strcmp(prev.model, am->name) == 0;
   for (uint16_t i = 0; i < count; i++) {
     const SafeguardConfig &e = entries[i];
     if (!valid_timeout_sec_(e.timeout_sec)) return false;
@@ -117,32 +163,19 @@ bool HeatWhisperComponent::save_safeguards(const SafeguardConfig *entries, uint1
     next.entries[i].fallback_raw = e.fallback_raw;
     next.entries[i].timeout_sec = e.timeout_sec;
     uint8_t latched = 0;
-    for (uint16_t k = 0; k < prev.count; k++) {
-      if (prev.entries[k].addr == e.addr && prev.entries[k].latched != 0) {
-        latched = 1;
-        break;
+    if (same_model) {
+      for (uint16_t k = 0; k < prev.count; k++) {
+        if (prev.entries[k].addr == e.addr && prev.entries[k].latched != 0) {
+          latched = 1;
+          break;
+        }
       }
     }
     next.entries[i].latched = latched;
     next.entries[i].reserved = 0;
   }
 
-  // Swap in the new record only after a successful persist; a failed save must
-  // leave the previous saved configuration and active runtime untouched.
-  HeatWhisperSafeguards rollback{};
-  {
-    HW_STATE_LOCK();
-    rollback = saved_safeguards_;
-    saved_safeguards_ = next;
-  }
-  if (!persist_safeguards_()) {
-    {
-      HW_STATE_LOCK();
-      saved_safeguards_ = rollback;
-    }
-    return false;
-  }
-  return true;
+  return commit_safeguards_(next);
 }
 
 void HeatWhisperComponent::load_safeguards_() {
@@ -159,12 +192,14 @@ void HeatWhisperComponent::load_safeguards_() {
   if (!usable) {
     HW_STATE_LOCK();
     safeguards_.clear();
+    safeguard_blocked_.clear();
     return;
   }
 
   bool control = control_enabled();
   const HwModel *am = active_model();
   std::vector<SafeguardRuntime> runtime;
+  std::vector<uint16_t> blocked;
   if (control && am != nullptr && std::strcmp(am->name, stored.model) == 0) {
     HeatWhisperSelection sel{};
     bool has_sel = false;
@@ -187,8 +222,14 @@ void HeatWhisperComponent::load_safeguards_() {
           }
         }
         if (se == nullptr) continue;
-        if (!valid_timeout_sec_(se->timeout_sec)) continue;  // changed record; fail closed
-        if (!safeguard_fallback_allowed(addr, se->fallback_raw)) continue;
+        const bool valid = valid_timeout_sec_(se->timeout_sec) &&
+                           safeguard_fallback_allowed(addr, se->fallback_raw);
+        if (!valid) {
+          // A latched entry whose config became invalid can no longer authorize
+          // a restoration, but its latch must still reject external writes.
+          if (se->latched != 0) blocked.push_back(addr);
+          continue;
+        }
         SafeguardRuntime rt;
         rt.addr = addr;
         rt.fallback_raw = se->fallback_raw;
@@ -201,10 +242,11 @@ void HeatWhisperComponent::load_safeguards_() {
   {
     HW_STATE_LOCK();
     safeguards_ = std::move(runtime);
+    safeguard_blocked_ = std::move(blocked);
   }
 }
 
-void HeatWhisperComponent::prune_safeguards_for_selection_() {
+bool HeatWhisperComponent::prune_safeguards_for_selection_() {
   HeatWhisperSafeguards cur{};
   HeatWhisperSelection sel{};
   bool has_sel = false;
@@ -214,7 +256,7 @@ void HeatWhisperComponent::prune_safeguards_for_selection_() {
     has_sel = has_saved_sel_;
     sel = saved_sel_;
   }
-  if (cur.count == 0 || !has_sel) return;
+  if (cur.count == 0 || !has_sel) return true;
 
   HeatWhisperSafeguards next = cur;
   uint16_t w = 0;
@@ -230,13 +272,9 @@ void HeatWhisperComponent::prune_safeguards_for_selection_() {
     if (!writable) continue;
     next.entries[w++] = cur.entries[i];
   }
-  if (w == cur.count) return;
+  if (w == cur.count) return true;  // nothing to prune
   next.count = w;
-  {
-    HW_STATE_LOCK();
-    saved_safeguards_ = next;
-  }
-  persist_safeguards_();
+  return commit_safeguards_(next);
 }
 
 }  // namespace heatwhisper

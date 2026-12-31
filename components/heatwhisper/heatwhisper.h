@@ -443,7 +443,8 @@ class HeatWhisperComponent : public esphome::Component,
   static const HwMeta *meta_for_model_(const HwModel *am, uint16_t addr);
   void load_safeguards_();
   bool persist_safeguards_();
-  void prune_safeguards_for_selection_();
+  bool prune_safeguards_for_selection_();
+  bool commit_safeguards_(const HeatWhisperSafeguards &candidate);
   void sync_preferences_() const {
     if (global_preferences != nullptr) global_preferences->sync();
   }
@@ -528,6 +529,7 @@ class HeatWhisperComponent : public esphome::Component,
   HeatWhisperSelection saved_sel_{};
   bool has_saved_sel_{false};
   std::vector<SafeguardRuntime> safeguards_;
+  std::vector<uint16_t> safeguard_blocked_;  // latched addrs whose config is now invalid: gate external writes, never authorize restore
   HeatWhisperSafeguards saved_safeguards_{};
   bool safeguard_persist_failed_{false};
 #ifdef HW_USE_THREAD_DISPATCH
