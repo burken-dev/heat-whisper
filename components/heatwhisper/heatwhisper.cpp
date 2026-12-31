@@ -532,6 +532,25 @@ void HeatWhisperComponent::create_entities() {
     }
     used_hashes.push_back(hash);
   }
+  auto reserve_safeguard_title = [&](const std::string &base, uint16_t addr) {
+    std::string candidate = base;
+    uint32_t hash = 0;
+    unsigned attempt = 0;
+    for (;;) {
+      hash = fnv1_hash_object_id(candidate.c_str(), candidate.size());
+      bool duplicate = false;
+      for (uint32_t used : used_hashes) {
+        if (used == hash) duplicate = true;
+      }
+      if (!duplicate) break;
+      attempt++;
+      candidate = base + " (" + std::to_string(addr) +
+                  (attempt == 1 ? "" : "-" + std::to_string(attempt)) + ")";
+    }
+    safeguard_entity_names_.push_back(candidate);
+    used_hashes.push_back(hash);
+    return hash;
+  };
   for (const auto &rt : safeguards_) {
     const HwMeta *meta = meta_for(rt.addr);
     if (meta == nullptr) continue;
@@ -539,21 +558,19 @@ void HeatWhisperComponent::create_entities() {
     if (base == nullptr) base = HW_STRINGS[meta->title_idx];
     if (base == nullptr) continue;
 
-    safeguard_entity_names_.emplace_back(std::string(base) + " Safeguard");
+    uint32_t status_hash = reserve_safeguard_title(std::string(base) + " Safeguard", rt.addr);
     const std::string &status_title = safeguard_entity_names_.back();
     auto *status = new esphome::text_sensor::TextSensor();
-    App.register_text_sensor(status, status_title.c_str(),
-                             fnv1_hash_object_id(status_title.c_str(), status_title.size()),
+    App.register_text_sensor(status, status_title.c_str(), status_hash,
                              (uint32_t) ENTITY_CATEGORY_DIAGNOSTIC << ENTITY_FIELD_ENTITY_CATEGORY_SHIFT);
     safeguard_status_sensors_.push_back({rt.addr, status});
 
-    safeguard_entity_names_.emplace_back(std::string("Reset ") + base + " Safeguard");
+    uint32_t reset_hash = reserve_safeguard_title(std::string("Reset ") + base + " Safeguard", rt.addr);
     const std::string &reset_title = safeguard_entity_names_.back();
     auto *reset = new HeatWhisperSafeguardResetButton();
     reset->set_parent(this);
     reset->set_register(rt.addr);
-    App.register_button(reset, reset_title.c_str(),
-                        fnv1_hash_object_id(reset_title.c_str(), reset_title.size()),
+    App.register_button(reset, reset_title.c_str(), reset_hash,
                         (uint32_t) ENTITY_CATEGORY_CONFIG << ENTITY_FIELD_ENTITY_CATEGORY_SHIFT);
   }
   publish_safeguard_diagnostics_();

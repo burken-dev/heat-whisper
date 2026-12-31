@@ -162,8 +162,10 @@ static_assert(sizeof(HeatWhisperOtaAlarm{}) == 8, "OTA alarm flag layout");
 #endif
 #ifdef HW_USE_THREAD_DISPATCH
 #define HW_SAFEGUARD_SAVE_LOCK() std::lock_guard<std::mutex> hw_safeguard_save_lock_(this->safeguard_save_mu_)
+#define HW_SAFEGUARD_PUBLISH_LOCK() std::lock_guard<std::mutex> hw_safeguard_publish_lock_(this->safeguard_publish_mu_)
 #else
 #define HW_SAFEGUARD_SAVE_LOCK() ((void) 0)
+#define HW_SAFEGUARD_PUBLISH_LOCK() ((void) 0)
 #endif
 const char *base_name_for(uint16_t addr);
 static_assert(kMaxSelectionSlots == HW_MAX_SELECTION, "selection slots match catalog cap");
@@ -474,11 +476,13 @@ class HeatWhisperComponent : public esphome::Component,
   void load_safeguards_();
   bool persist_safeguards_();
   bool persist_safeguard_latch_(uint16_t addr, bool latched);
+  bool persist_safeguard_latch_locked_(uint16_t addr, bool latched);
   bool prune_safeguards_for_selection_();
-  bool commit_safeguards_(const HeatWhisperSafeguards &candidate);
+  bool commit_safeguards_(const HeatWhisperSafeguards &candidate, uint16_t clear_addr = 0,
+                          bool allow_removal = false);
   void tick_safeguards_(uint32_t now_ms);
   void observe_safeguard_(uint16_t addr, int32_t raw, uint32_t now_ms);
-  QueueResult queue_safeguard_restore_(SafeguardRuntime &rt, uint32_t now_ms);
+  QueueResult queue_safeguard_restore_(SafeguardRuntime &rt, uint32_t now_ms, bool automatic);
   void on_safeguard_restore_sent_(uint16_t addr, uint32_t now_ms);
   void on_safeguard_restore_failed_(uint16_t addr, uint32_t now_ms, bool transmitted);
   void publish_safeguard_diagnostics_();
@@ -574,6 +578,7 @@ class HeatWhisperComponent : public esphome::Component,
 #ifdef HW_USE_THREAD_DISPATCH
   mutable std::mutex state_mu_;
   std::mutex safeguard_save_mu_;
+  std::mutex safeguard_publish_mu_;
   std::mutex cmd_mu_;
   std::condition_variable cmd_done_cv_;
   std::condition_variable cmd_busy_cv_;

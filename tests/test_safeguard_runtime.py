@@ -21,6 +21,7 @@ PREFS_STUB = r"""
 #pragma once
 #include <cstdint>
 #include <cstring>
+#include <functional>
 #include <map>
 #include <vector>
 namespace esphome {
@@ -30,6 +31,8 @@ inline std::map<uint32_t, std::vector<uint8_t>> &stub_pref_store() {
 }
 inline bool stub_pref_save_fails = false;        // fail every save
 inline uint32_t stub_pref_save_fail_type = 0;    // fail saves of this exact type
+inline int stub_pref_save_fail_count = 0;        // fail this many subsequent saves
+inline std::function<void()> stub_pref_save_hook; // one-shot interleaving hook
 class ESPPreferenceObject {
  public:
   uint32_t type_{0};
@@ -42,6 +45,15 @@ class ESPPreferenceObject {
   template <typename T> bool save(const T *in) {
     if (stub_pref_save_fails) return false;
     if (stub_pref_save_fail_type != 0 && type_ == stub_pref_save_fail_type) return false;
+    if (stub_pref_save_fail_count > 0) {
+      stub_pref_save_fail_count--;
+      return false;
+    }
+    if (stub_pref_save_hook) {
+      auto hook = std::move(stub_pref_save_hook);
+      stub_pref_save_hook = nullptr;
+      hook();
+    }
     auto &bytes = stub_pref_store()[type_];
     const auto *data = reinterpret_cast<const uint8_t *>(in);
     bytes.assign(data, data + sizeof(T));
@@ -115,12 +127,15 @@ struct TestHW : HeatWhisperComponent {
   using HeatWhisperComponent::grant_;
   using HeatWhisperComponent::grant_present_;
   using HeatWhisperComponent::model_reboot_required_;
+  using HeatWhisperComponent::persist_safeguard_latch_;
+  using HeatWhisperComponent::observe_safeguard_;
 };
 
 [[maybe_unused]] static void reset_app() {
   App.sensors.clear(); App.numbers.clear(); App.switches.clear(); App.selects.clear(); App.buttons.clear();
   App.text_sensors.clear(); App.text_sensor_entities.clear(); App.text_sensor_fields.clear();
   App.button_titles.clear(); App.button_fields.clear();
+  App.text_sensor_hashes.clear(); App.button_hashes.clear();
   App.reboot_count = 0;
 }
 
@@ -128,6 +143,8 @@ struct TestHW : HeatWhisperComponent {
   stub_pref_store().clear();
   stub_pref_save_fails = false;
   stub_pref_save_fail_type = 0;
+  stub_pref_save_fail_count = 0;
+  stub_pref_save_hook = nullptr;
   stub_millis = 0;
   reset_app();
 }
@@ -244,7 +261,7 @@ struct TestHW : HeatWhisperComponent {
 """
 
 
-def _compile_and_run(main_body, marker, overrides=None):
+def _compile_and_run(main_body, marker, overrides=None, extra_flags=()):
     stubs = dict(STUBS)
     if overrides:
         stubs.update(overrides)
@@ -259,7 +276,7 @@ def _compile_and_run(main_body, marker, overrides=None):
         with open(src, "w") as fh:
             fh.write(PREAMBLE + "int main() {\n" + main_body + "\n" + marker + "\nreturn 0;\n}\n")
         proc = subprocess.run(
-            ["g++", "-std=c++17", "-Wall", "-Werror", "-DUSE_NETWORK",
+            ["g++", "-std=c++17", "-Wall", "-Werror", "-DUSE_NETWORK", *extra_flags,
              src, *COMPONENT_CPP_PATHS, "-o", exe, f"-I{td}", f"-I{COMP}"],
             capture_output=True, text=True)
         assert proc.returncode == 0, f"compile failed:\n{proc.stderr}"
@@ -1363,3 +1380,225 @@ def test_latch_preserved_on_edit_after_save_failure():
   assert(hw.safeguards_[0].timer.latched());
 }
 """, MARK, {"esphome/components/uart/uart.h": TX_UART_STUB})
+
+
+def test_latch_save_preserves_other_unpersisted_latches():
+    _compile_and_run(r"""
+{
+  reset_all();
+  HeatWhisperSafeguards record = rec1(47011, 0, 60);
+  record.count = 2;
+  record.entries[1].addr = 47041;
+  record.entries[1].fallback_raw = 1;
+  record.entries[1].timeout_sec = 60;
+  store_safeguards(record);
+  TestHW hw;
+  make_guardian(hw, "F750", {47011, 47041});
+  hw.record_bus_success_();
+  hw.on_value(47011, 0.0f);
+  hw.on_value(47041, 1.0f);
+  hw.on_value(47011, 5.0f);
+  hw.on_value(47041, 2.0f);
+
+  // A's latch save fails; B's immediately following save succeeds.
+  stub_pref_save_fail_count = 1;
+  stub_millis = 60000;
+  hw.loop();
+  assert(hw.safeguards_[0].timer.latched() && hw.safeguards_[1].timer.latched());
+  HeatWhisperSafeguards saved = load_safeguards_nvs();
+  assert(saved.entries[0].addr == 47011 && saved.entries[0].latched == 1);
+  assert(saved.entries[1].addr == 47041 && saved.entries[1].latched == 1);
+  assert(!hw.safeguard_persist_failed_);  // B's commit now persists A too
+
+  reset_app();
+  TestHW rebooted;
+  make_guardian(rebooted, "F750", {47011, 47041});
+  assert(rebooted.safeguards_[0].timer.latched());
+  assert(rebooted.safeguards_[1].timer.latched());
+}
+""", MARK)
+
+
+def test_manual_retry_full_queue_stays_failed():
+    _compile_and_run(r"""
+{
+  reset_all();
+  TestHW hw;
+  boot_one(hw);
+  hw.on_value(47011, 0.0f);
+  hw.on_value(47011, 5.0f);
+  stub_millis = 60000;
+  hw.loop();
+  drive_write_slot(hw);
+  assert_last_tx_write(47011, 0);
+  reject_last_write(hw);
+  assert(hw.safeguards_[0].restore == RestorePhase::FAILED);
+
+  const uint16_t addrs[4] = {47041, 47370, 47371, 47387};
+  for (uint16_t addr : addrs)
+    assert(hw.writes_.enqueue(addr, 1, true, false, WriteSource::SAFEGUARD_RESTORE)
+           == QueueResult::ENQUEUED);
+  assert(hw.safeguard_recovery_action(47011) == SafeguardRecoveryResult::BUSY);
+  assert(hw.safeguards_[0].restore == RestorePhase::FAILED);
+  assert(!hw.safeguards_[0].restore_delayed);
+
+  for (int i = 0; i < 4; i++) hw.writes_.pop_failed();
+  stub_millis += 1000;
+  hw.record_bus_success_();
+  hw.loop();
+  assert(hw.safeguards_[0].restore == RestorePhase::FAILED);
+  assert(hw.writes_.empty());  // rejected manual retry arms no automatic retry
+  drive_write_slot(hw);
+  assert(stub_tx_bytes == std::vector<uint8_t>{0x06});
+}
+""", MARK)
+
+
+def test_duplicate_titles_get_unique_safeguard_entities():
+    _compile_and_run(r"""
+{
+  reset_all();
+  HeatWhisperSafeguards record = rec1(47537, 0, 60);
+  record.count = 2;
+  record.entries[1].addr = 49358;
+  record.entries[1].fallback_raw = 0;
+  record.entries[1].timeout_sec = 60;
+  store_safeguards(record);
+  TestHW hw;
+  make_guardian(hw, "F750", {47537, 49358});  // both catalog titles: Night cooling
+  assert(hw.safeguards_.size() == 2);
+  assert(App.text_sensors.size() == 2);
+  assert(App.text_sensors[0] == "Night cooling Safeguard");
+  assert(App.text_sensors[0] != App.text_sensors[1]);
+  assert(App.text_sensors[1].find("49358") != std::string::npos);
+  assert(App.button_titles.size() == 3);  // two safeguards + alarm reset
+  assert(App.button_titles[0] == "Reset Night cooling Safeguard");
+  assert(App.button_titles[0] != App.button_titles[1]);
+  assert(App.button_titles[1].find("49358") != std::string::npos);
+  assert(App.text_sensor_hashes.size() == 2 && App.button_hashes.size() == 3);
+  const uint32_t hashes[4] = {App.text_sensor_hashes[0], App.text_sensor_hashes[1],
+                              App.button_hashes[0], App.button_hashes[1]};
+  for (size_t i = 0; i < 4; i++)
+    for (size_t j = i + 1; j < 4; j++) assert(hashes[i] != hashes[j]);
+}
+""", MARK)
+
+
+def test_manual_reset_revalidates_changed_observation():
+    _compile_and_run(r"""
+{
+  reset_all();
+  TestHW hw;
+  boot_one(hw, 47011, 0, 60, true);
+  hw.on_value(47011, 0.0f);
+  assert(hw.safeguards_[0].timer.latched());
+
+  // Interleave a real non-fallback readback into the NVS clear. The clear must
+  // be rejected and the persisted latch restored, never reported as RESET.
+  stub_pref_save_hook = [&hw]() { hw.on_value(47011, 5.0f); };
+  assert(hw.safeguard_recovery_action(47011) == SafeguardRecoveryResult::NOT_READY);
+  assert(hw.safeguards_[0].timer.latched());
+  assert(hw.safeguards_[0].timer.observed_raw() == 5);
+  assert(load_safeguards_nvs().entries[0].latched == 1);
+  assert(!hw.safeguard_external_write_allowed(47011));
+  assert(!hw.safeguard_persist_failed_);  // rollback itself succeeded
+}
+""", MARK)
+
+
+def test_missing_latch_record_sets_persist_failed():
+    _compile_and_run(r"""
+{
+  reset_all();
+  TestHW hw;
+  boot_one(hw);
+  assert(!hw.safeguard_persist_failed_);
+  assert(!hw.persist_safeguard_latch_(47041, true));  // no such saved entry
+  assert(hw.safeguard_persist_failed_);
+  PickerSnapshot snap;
+  hw.snapshot_for_picker(&snap);
+  assert(snap_find(snap, 47011)->persist_failed);
+}
+""", MARK)
+
+
+THREAD_TEXT_SENSOR_STUB = r"""
+#pragma once
+#include <chrono>
+#include <condition_variable>
+#include <mutex>
+#include <string>
+#include <thread>
+namespace esphome {
+inline std::mutex stub_text_mu;
+inline std::condition_variable stub_text_cv;
+inline bool stub_block_safe = false;
+inline bool stub_safe_started = false;
+inline bool stub_release_safe = false;
+inline bool stub_override_done = false;
+namespace text_sensor {
+class TextSensor {
+ public:
+  virtual ~TextSensor() = default;
+  std::string state;
+  int publish_count{0};
+  void publish_state(const char *value) { publish_state(std::string(value ? value : "")); }
+  void publish_state(const std::string &value) {
+    if (value == "safe" && stub_block_safe) {
+      std::unique_lock<std::mutex> lk(stub_text_mu);
+      stub_block_safe = false;
+      stub_safe_started = true;
+      stub_text_cv.notify_all();
+      stub_text_cv.wait(lk, [] { return stub_release_safe; });
+    }
+    state = value;
+    publish_count++;
+    if (value == "override active") {
+      {
+        std::lock_guard<std::mutex> lk(stub_text_mu);
+        stub_override_done = true;
+      }
+      stub_text_cv.notify_all();
+    }
+  }
+};
+}  // namespace text_sensor
+}  // namespace esphome
+"""
+
+
+def test_diagnostics_publication_is_ordered():
+    _compile_and_run(r"""
+{
+  reset_all();
+  TestHW hw;
+  boot_one(hw);
+  text_sensor::TextSensor *status = find_text("Heat Offset S1 Safeguard");
+  assert(status != nullptr && status->state == "waiting for readback");
+  stub_block_safe = true;
+  stub_safe_started = false;
+  stub_release_safe = false;
+  stub_override_done = false;
+
+  std::thread first([&]() { hw.observe_safeguard_(47011, 0, 1); });
+  {
+    std::unique_lock<std::mutex> lk(stub_text_mu);
+    assert(stub_text_cv.wait_for(lk, std::chrono::seconds(1),
+                                 [] { return stub_safe_started; }));
+  }
+  std::thread second([&]() { hw.observe_safeguard_(47011, 5, 2); });
+  {
+    std::unique_lock<std::mutex> lk(stub_text_mu);
+    // Broken publication lets the newer override finish while safe is blocked.
+    (void) stub_text_cv.wait_for(lk, std::chrono::milliseconds(100),
+                                 [] { return stub_override_done; });
+    stub_release_safe = true;
+  }
+  stub_text_cv.notify_all();
+  first.join();
+  second.join();
+  assert(status->state == "override active");
+  assert(hw.safeguards_[0].published_status == "override active");
+}
+""", MARK, {"esphome/components/text_sensor/text_sensor.h": THREAD_TEXT_SENSOR_STUB},
+    extra_flags=("-DHW_TEST_THREADS=1", "-pthread"))

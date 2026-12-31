@@ -96,19 +96,54 @@ bool HeatWhisperComponent::safeguard_external_write_allowed(uint16_t addr) const
   return true;
 }
 
-// Persist a candidate to NVS, then commit the in-memory saved config and the
-// persist-failure flag atomically under the lock. Snapshots (web thread) never
-// observe a candidate that NVS rejected; failure leaves the saved config
-// unchanged and only flips the failure flag.
-bool HeatWhisperComponent::commit_safeguards_(const HeatWhisperSafeguards &candidate) {
+// Persist a candidate with every same-model live latch overlaid. A clear may
+// exclude only its target; deliberate config removal may exclude omitted entries.
+// A successful unrelated save must not erase or hide another unpersisted latch.
+bool HeatWhisperComponent::commit_safeguards_(const HeatWhisperSafeguards &candidate,
+                                              uint16_t clear_addr, bool allow_removal) {
+  HeatWhisperSafeguards attempted = candidate;
+  std::string runtime_model;
+  {
+    HW_STATE_LOCK();
+    runtime_model = saved_safeguards_.model;
+    if (attempted.version == 1 && runtime_model == attempted.model) {
+      for (uint16_t i = 0; i < attempted.count; i++) {
+        if (attempted.entries[i].addr == clear_addr) continue;
+        for (const auto &rt : safeguards_) {
+          if (rt.addr == attempted.entries[i].addr && rt.timer.latched()) {
+            attempted.entries[i].latched = 1;
+            break;
+          }
+        }
+      }
+    }
+  }
   ESPPreferenceObject pref =
       global_preferences->make_preference<HeatWhisperSafeguards>(HW_SAFEGUARD_TYPE, true);
-  bool ok = pref.save(&candidate);
+  bool ok = pref.save(&attempted);
   if (ok) sync_preferences_();
   {
     HW_STATE_LOCK();
-    if (ok) saved_safeguards_ = candidate;
-    safeguard_persist_failed_ = !ok;
+    if (ok) saved_safeguards_ = attempted;
+    bool failed = !ok;
+    if (ok && attempted.version == 1 && runtime_model == attempted.model) {
+      for (const auto &rt : safeguards_) {
+        if (!rt.timer.latched() || rt.addr == clear_addr) continue;
+        bool found = false;
+        bool persisted = false;
+        for (uint16_t i = 0; i < attempted.count; i++) {
+          if (attempted.entries[i].addr != rt.addr) continue;
+          found = true;
+          persisted = attempted.entries[i].latched != 0;
+          break;
+        }
+        if ((found && !persisted) || (!found && !allow_removal)) {
+          failed = true;
+          break;
+        }
+      }
+    }
+    safeguard_persist_failed_ = failed;
   }
   return ok;
 }
@@ -121,11 +156,15 @@ bool HeatWhisperComponent::persist_safeguards_() {
     HW_STATE_LOCK();
     current = saved_safeguards_;
   }
-  return commit_safeguards_(current);
+  return commit_safeguards_(current, 0, true);
 }
 
 bool HeatWhisperComponent::persist_safeguard_latch_(uint16_t addr, bool latched) {
   HW_SAFEGUARD_SAVE_LOCK();
+  return persist_safeguard_latch_locked_(addr, latched);
+}
+
+bool HeatWhisperComponent::persist_safeguard_latch_locked_(uint16_t addr, bool latched) {
   HeatWhisperSafeguards next{};
   {
     HW_STATE_LOCK();
@@ -134,7 +173,11 @@ bool HeatWhisperComponent::persist_safeguard_latch_(uint16_t addr, bool latched)
   for (uint16_t i = 0; i < next.count; i++) {
     if (next.entries[i].addr != addr) continue;
     next.entries[i].latched = latched ? 1 : 0;
-    return commit_safeguards_(next);
+    return commit_safeguards_(next, latched ? 0 : addr, false);
+  }
+  {
+    HW_STATE_LOCK();
+    safeguard_persist_failed_ = true;
   }
   return false;
 }
@@ -148,7 +191,7 @@ bool HeatWhisperComponent::save_safeguards(const SafeguardConfig *entries, uint1
   if (count == 0) {
     HeatWhisperSafeguards cleared{};
     cleared.version = 0;  // "no valid record"; same as ControlGrant invalidate
-    return commit_safeguards_(cleared);
+    return commit_safeguards_(cleared, 0, true);
   }
 
   if (entries == nullptr) return false;
@@ -196,7 +239,7 @@ bool HeatWhisperComponent::save_safeguards(const SafeguardConfig *entries, uint1
     next.entries[i].reserved = 0;
   }
 
-  return commit_safeguards_(next);
+  return commit_safeguards_(next, 0, true);
 }
 
 void HeatWhisperComponent::load_safeguards_() {
@@ -296,7 +339,7 @@ bool HeatWhisperComponent::prune_safeguards_for_selection_() {
   }
   if (w == cur.count) return true;  // nothing to prune
   next.count = w;
-  return commit_safeguards_(next);
+  return commit_safeguards_(next, 0, true);
 }
 
 void HeatWhisperComponent::observe_safeguard_(uint16_t addr, int32_t raw, uint32_t now_ms) {
@@ -323,7 +366,8 @@ void HeatWhisperComponent::observe_safeguard_(uint16_t addr, int32_t raw, uint32
   publish_safeguard_diagnostics_();
 }
 
-QueueResult HeatWhisperComponent::queue_safeguard_restore_(SafeguardRuntime &rt, uint32_t now_ms) {
+QueueResult HeatWhisperComponent::queue_safeguard_restore_(SafeguardRuntime &rt, uint32_t now_ms,
+                                                            bool automatic) {
   QueueResult res = queue_write(rt.addr, rt.fallback_raw, true, WriteSource::SAFEGUARD_RESTORE);
   const bool accepted = res == QueueResult::ENQUEUED || res == QueueResult::COALESCED ||
                         res == QueueResult::EVICTED_OLDEST || res == QueueResult::SKIPPED_DUPE;
@@ -331,8 +375,9 @@ QueueResult HeatWhisperComponent::queue_safeguard_restore_(SafeguardRuntime &rt,
   if (satisfied) writes_.cancel_safeguard_restore(rt.addr);
   {
     HW_STATE_LOCK();
-    rt.restore = accepted ? RestorePhase::QUEUED : RestorePhase::IDLE;
-    rt.restore_delayed = !accepted;
+    rt.restore = accepted ? RestorePhase::QUEUED
+                          : (automatic ? RestorePhase::IDLE : RestorePhase::FAILED);
+    rt.restore_delayed = !accepted && automatic;
     rt.restore_retry_since_ms = now_ms;
   }
   return res;
@@ -384,7 +429,7 @@ void HeatWhisperComponent::tick_safeguards_(uint32_t now_ms) {
       rt.restore_retry_since_ms = now_ms;
       continue;
     }
-    (void) queue_safeguard_restore_(rt, now_ms);
+    (void) queue_safeguard_restore_(rt, now_ms, true);
   }
   publish_safeguard_diagnostics_();
 }
@@ -465,22 +510,40 @@ SafeguardRecoveryResult HeatWhisperComponent::safeguard_recovery_action(uint16_t
   if (policy != SafeguardRecoveryResult::RESET) return policy;
 
   if (safe_observation) {
-    if (!persist_safeguard_latch_(addr, false)) {
-      publish_safeguard_diagnostics_();
-      return SafeguardRecoveryResult::SAVE_FAILED;
-    }
+    SafeguardRecoveryResult result = SafeguardRecoveryResult::RESET;
     {
-      HW_STATE_LOCK();
-      (void) rt->timer.clear_latch();
-      rt->restore = RestorePhase::IDLE;
-      rt->restore_delayed = false;
+      HW_SAFEGUARD_SAVE_LOCK();
+      if (!persist_safeguard_latch_locked_(addr, false)) {
+        result = SafeguardRecoveryResult::SAVE_FAILED;
+      } else {
+        bool cleared = false;
+        bool still_latched = true;
+        {
+          HW_STATE_LOCK();
+          cleared = rt->timer.clear_latch();
+          still_latched = rt->timer.latched();
+          if (cleared) {
+            rt->restore = RestorePhase::IDLE;
+            rt->restore_delayed = false;
+          }
+        }
+        if (!cleared) {
+          if (!still_latched) {
+            result = SafeguardRecoveryResult::NOT_LATCHED;
+          } else {
+            result = persist_safeguard_latch_locked_(addr, true)
+                         ? SafeguardRecoveryResult::NOT_READY
+                         : SafeguardRecoveryResult::SAVE_FAILED;
+          }
+        }
+      }
     }
-    writes_.cancel_safeguard_restore(addr);
+    if (result == SafeguardRecoveryResult::RESET) writes_.cancel_safeguard_restore(addr);
     publish_safeguard_diagnostics_();
-    return SafeguardRecoveryResult::RESET;
+    return result;
   }
 
-  QueueResult res = queue_safeguard_restore_(*rt, millis());
+  QueueResult res = queue_safeguard_restore_(*rt, millis(), false);
   publish_safeguard_diagnostics_();
   if (res == QueueResult::ENQUEUED || res == QueueResult::COALESCED ||
       res == QueueResult::EVICTED_OLDEST || res == QueueResult::SKIPPED_DUPE) {
@@ -496,6 +559,7 @@ SafeguardRecoveryResult HeatWhisperComponent::safeguard_recovery_action(uint16_t
 }
 
 void HeatWhisperComponent::publish_safeguard_diagnostics_() {
+  HW_SAFEGUARD_PUBLISH_LOCK();
   for (auto &rt : safeguards_) {
     const char *status = nullptr;
     {

@@ -275,18 +275,20 @@ class Application {
  public:
   std::vector<std::string> sensors, numbers, switches, selects, text_sensors, button_titles;
   std::vector<text_sensor::TextSensor *> text_sensor_entities;
-  std::vector<uint32_t> text_sensor_fields, button_fields;
+  std::vector<uint32_t> text_sensor_fields, button_fields, text_sensor_hashes, button_hashes;
   std::vector<button::Button *> buttons;
   int reboot_count{0};
   void register_sensor(sensor::Sensor *, const char *title, uint32_t, uint32_t) { sensors.push_back(title); }
   void register_number(number::Number *, const char *title, uint32_t, uint32_t) { numbers.push_back(title); }
   void register_switch(switch_::Switch *, const char *title, uint32_t, uint32_t) { switches.push_back(title); }
   void register_select(select::Select *, const char *title, uint32_t, uint32_t) { selects.push_back(title); }
-  void register_text_sensor(text_sensor::TextSensor *entity, const char *title, uint32_t, uint32_t fields) {
-    text_sensors.push_back(title); text_sensor_entities.push_back(entity); text_sensor_fields.push_back(fields);
+  void register_text_sensor(text_sensor::TextSensor *entity, const char *title, uint32_t hash, uint32_t fields) {
+    text_sensors.push_back(title); text_sensor_entities.push_back(entity);
+    text_sensor_fields.push_back(fields); text_sensor_hashes.push_back(hash);
   }
-  void register_button(button::Button *button, const char *title, uint32_t, uint32_t fields) {
-    buttons.push_back(button); button_titles.push_back(title); button_fields.push_back(fields);
+  void register_button(button::Button *button, const char *title, uint32_t hash, uint32_t fields) {
+    buttons.push_back(button); button_titles.push_back(title);
+    button_fields.push_back(fields); button_hashes.push_back(hash);
   }
   void safe_reboot() { reboot_count++; }
   void wake_loop_threadsafe() {}
