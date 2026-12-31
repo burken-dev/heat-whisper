@@ -126,7 +126,7 @@ function updateWarn(){
   if(ad.length)p.push(ad.length+' Installer');
   W.textContent='Writable risk notice: '+p.join(', ')+' enabled as writable. Misuse can damage the heat pump or heating system. Check "Read-only (sensor)" on any row to monitor safely without write access.';
 }
-function sgEligible(r){return r.tier>0&&savedSnap.split(',').includes(''+r.a);}
+function sgEligible(r){return r.tier>0&&!r.uncl&&savedSnap.split(',').includes(''+r.a);}
 function sgOpts(r){
   if(!r.opts)return [];
   return r.opts.split(';').map(s=>{const i=s.indexOf(':');return [s.slice(0,i),s.slice(i+1)];});

@@ -390,6 +390,31 @@ int main() {
     assert(picker.post("/heatwhisper/reset_alarm", {}) == 200);
     assert(control.writes_.size() == 2);  // one-shot resets bypass dedupe
 
+    // 4b2. Queue rejection (all four slots are safeguard restorations) is
+    // truthful for both the direct method and HTTP endpoint; queue unchanged.
+    {
+      while (!control.writes_.empty()) control.writes_.pop_sent();
+      const uint16_t restore_addrs[4] = {47041, 47370, 47371, 47387};
+      for (uint16_t addr : restore_addrs)
+        assert(control.writes_.enqueue(addr, 1, true, false, WriteSource::SAFEGUARD_RESTORE)
+               == QueueResult::ENQUEUED);
+      assert(control.writes_.size() == 4);
+      assert(!control.request_alarm_reset());
+      assert(control.writes_.size() == 4);
+      assert(picker.post("/heatwhisper/reset_alarm", {}) == 409);
+      assert(picker.last_body_.find("full") != std::string::npos ||
+             picker.last_body_.find("queue") != std::string::npos);
+      assert(picker.last_body_ != "alarm reset queued");
+      assert(control.writes_.size() == 4);
+      for (uint16_t addr : restore_addrs) {
+        assert(control.writes_.front().addr == addr);
+        assert(control.writes_.front().raw == 1);
+        assert(control.writes_.front().source == WriteSource::SAFEGUARD_RESTORE);
+        control.writes_.pop_failed();
+      }
+      assert(control.writes_.empty());
+    }
+
     control.revoke_control_grant();
     assert(!control.request_alarm_reset());
     App.buttons.front()->press();

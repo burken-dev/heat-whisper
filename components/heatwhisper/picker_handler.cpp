@@ -177,9 +177,18 @@ void HeatWhisperComponent::execute_picker_command_(PickerCommand *cmd) {
   }
   if (cmd->type == PickerCommand::RESET_ALARM) {
     if (!require_picker_cmd_access_(this, cmd, false)) return;
-    if (!request_alarm_reset()) {
-      cmd->http_status = 403;
-      cmd->http_body = "alarm reset requires active NIBE control and a healthy pump connection";
+    QueueResult res = QueueResult::DROPPED_UNAUTHORIZED;
+    if (!request_alarm_reset(&res)) {
+      if (res == QueueResult::DROPPED_UNAUTHORIZED || res == QueueResult::DROPPED_UNWRITABLE) {
+        cmd->http_status = 403;
+        cmd->http_body = "alarm reset requires active NIBE control and a healthy pump connection";
+      } else if (res == QueueResult::DROPPED_FULL) {
+        cmd->http_status = 409;
+        cmd->http_body = "alarm reset rejected: write queue full (safeguard restoration pending)";
+      } else {
+        cmd->http_status = 409;
+        cmd->http_body = "alarm reset rejected: write queue unavailable";
+      }
       return;
     }
     cmd->http_status = 200;

@@ -458,7 +458,7 @@ class HeatWhisperComponent : public esphome::Component,
   void invalidate_control_grant() const;
   void revoke_control_grant();
   bool register_write_allowed(uint16_t addr) const;
-  bool request_alarm_reset();
+  bool request_alarm_reset(QueueResult *result = nullptr);
   // Per-register safeguards: strict fallback validation, persisted config, and
   // the external-write latch gate (queue entry + pre-TX).
   bool safeguard_fallback_allowed(uint16_t addr, int32_t raw) const;

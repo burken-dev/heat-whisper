@@ -871,9 +871,10 @@ def test_safeguard_picker_ui_contract():
     assert "&quot;" in attr
     assert "r.kind==='switch'" in script and "0/1" in script
 
-    # Eligibility uses saved selection, not unsaved register edits.
+    # Eligibility uses saved selection, not unsaved register edits, and
+    # excludes unclamped numbers the backend rejects.
     elig = script.split("function sgEligible", 1)[1].split("function ", 1)[0]
-    assert "savedSnap" in elig and "r.tier" in elig
+    assert "savedSnap" in elig and "r.tier" in elig and "!r.uncl" in elig
     assert "r.en" not in elig and "r.ro" not in elig
     render = script.split("function renderSg", 1)[1].split("function ", 1)[0]
     assert "sgEligible(r)" in render

@@ -383,12 +383,15 @@ bool HeatWhisperComponent::register_write_allowed(uint16_t addr) const {
   return can_write(security_mode(), known, bus_healthy(), meta->rw);
 }
 
-bool HeatWhisperComponent::request_alarm_reset() {
+bool HeatWhisperComponent::request_alarm_reset(QueueResult *result) {
+  auto finish = [&](QueueResult r) {
+    if (result != nullptr) *result = r;
+    return r == QueueResult::ENQUEUED || r == QueueResult::EVICTED_OLDEST;
+  };
   if (security_mode() != SecurityMode::CONTROL || !register_write_allowed(45171)) {
-    return false;
+    return finish(QueueResult::DROPPED_UNAUTHORIZED);
   }
-  queue_write(45171, 1, false);
-  return true;
+  return finish(queue_write(45171, 1, false));
 }
 
 // apply_runtime_mode_: flash override wins over codegen; runs before entities
