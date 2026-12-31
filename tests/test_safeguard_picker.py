@@ -816,82 +816,121 @@ def test_safeguard_picker_source_contracts():
         assert needle in lj, f"missing JSON safeguard contract: {needle}"
 
 
+
 def test_safeguard_picker_ui_contract():
     html = open(os.path.join(COMP, "picker.html"), encoding="utf-8").read()
     script = html.split("<script>", 1)[1]
 
-    # Separate Safeguards card with activation, fallback editor, empty required
-    # timeout in minutes, save/remove, and per-register recovery actions.
+    # Separate accessible Safeguards card.
     assert 'id="sgcard"' in html and "Register Safeguards" in html
-    for needle in ('id="sgsave"', 'id="sglist"', 'id="sgdirty"', 'id="sgnote"',
-                   'name="sg_timeout"', 'min=1', 'max=43200', 'step=1',
-                   'required', 'placeholder="minutes"'):
-        assert needle in html, f"missing safeguard UI element: {needle}"
-    for needle in ('class=a', 'class=f', 'class=t', 'class=m', 'class=c'):
-        assert needle in script, f"missing safeguard control: {needle}"
-    assert "/heatwhisper/safeguards/save" in script
-    assert "/heatwhisper/safeguards/reset" in script
-    assert "safeguards='+encodeURIComponent" in script
-    assert ".timeout/60:''" in script
-
-    # Template activation prefills only the fallback, never the timeout.
-    prefill = script.split("function sgPrefill", 1)[1].split("function ", 1)[0]
-    assert "sg_template" in prefill
-    assert "timeout" not in prefill and "sg_timeout" not in prefill
-
-    # Number conversion by factor, raw select option values, switch 0/1.
-    fbraw = script.split("function fbRaw", 1)[1].split("function ", 1)[0]
-    assert "r.f||1" in fbraw and "checked?1:0" in fbraw and "Math.round" in fbraw
-    assert ".fallback/" in script
-    assert "r.opts.split(';')" in script and "<select class=f>" in script
-    assert '<option value="' in script and "selected" in script
-    assert "r.kind==='switch'" in script and ">0/1" in script
-
-    # Eligibility uses the saved selection, not unsaved register edits.
-    elig = script.split("function sgEligible", 1)[1].split("function ", 1)[0]
-    assert "r.tier>0" in elig and ".split(',').includes" in elig
-    assert ".en" not in elig and ".ro" not in elig
-    render = script.split("function renderSg", 1)[1].split("function ", 1)[0]
-    assert "sgEligible(r)" in render
-
-    # Dirty tracking and refresh preservation are separate from selection edits.
-    assert "sgDirty" in script and "Unsaved safeguard changes" in script
-    assert "Save/restart the register selection first." in script
-    assert "&&sgDirty))renderSg()" in script
-    assert "sgDirty=false;renderSg()" in script
-    assert "setInterval" not in html
-    assert "disabled=!t" in script
-
-    # Explicit required copy on readbacks, expiry, restart, and boot fail-closed.
+    assert 'id="sgsave"' in html and '<button id="sgsave"' in html
+    assert 'type="button"' in html.split('id="sgsave"')[1].split(">")[0]
+    for needle in ('aria-live="polite"', 'id="sgmsg"', 'id="sgnote"',
+                   'id="sglist"', 'id="sgdirty"'):
+        assert needle in html, f"missing accessible safeguards element: {needle}"
     for needle in (
         "Only fallback readbacks reset the timer; repeated unsafe values never extend it.",
         "Expiry blocks all external writes.",
         "Restart does not clear a latch.",
         "Boot with an unknown non-fallback value latches.",
-        "Safeguards never select a register, enable CONTROL, or clear Read-only.",
+        "Safeguards never change selection, CONTROL, or Read-only.",
     ):
         assert needle in html, f"missing safeguard copy: {needle}"
 
-    # Safeguard controls never toggle register selection or read-only.
-    change = script.split("SGL.oninput", 1)[1].split("if(SGS)", 1)[0]
+    # Controls: labelled fallback/timeout editors, required empty-by-default
+    # timeout in minutes, accessible status, buttons typed and busy-gated.
+    assert 'name="sg_timeout"' in script and 'min="1"' in script
+    assert 'max="43200"' in script and 'step="1"' in script and ' required ' in script
+    assert 'aria-label="Fallback for ' in script
+    assert 'aria-label="Timeout in minutes for ' in script
+    assert '>Fallback ' in script and 'Timeout (min)' in script
+    assert "sg_timeout" in script and "sg-fb" in script and "sg-to" in script
+    assert '<button type="button" class="sg-rm">Remove</button>' in script
+    assert '<button type="button" class="sg-rc">Recover</button>' in script
+    assert 'role="status" aria-live="polite"' in script
+    assert "/heatwhisper/safeguards/save" in script
+    assert "/heatwhisper/safeguards/reset" in script
+    assert "safeguards='+encodeURIComponent" in script
+
+    # Template activation prefills only fallback, and never overwrites a
+    # saved custom fallback on an existing template row.
+    prefill = script.split("function sgPrefill", 1)[1].split("function ", 1)[0]
+    assert "sg_template" in prefill
+    assert "timeout" not in prefill and "sg_timeout" not in prefill
+    change = script.split("SGL.onchange=", 1)[1].split("SGL.oninput=", 1)[0]
+    assert "sg_template!==undefined" in change and "!r.sg" in change
+    assert "fbRaw(row,r)===null" in change
+
+    # Number conversion by factor, escaped raw select values, switch 0/1.
+    fbraw = script.split("function fbRaw", 1)[1].split("function ", 1)[0]
+    assert "r.f||1" in fbraw and "checked?1:0" in fbraw and "Math.round(v*f)" in fbraw
+    assert "fmtN(" in script
+    assert "split(';')" in script and "<select class=\"sg-fb\"" in script
+    assert "escAttr(o[0])" in script
+    attr = script.split("function escAttr", 1)[1].split("function ", 2)[0]
+    assert "&quot;" in attr
+    assert "r.kind==='switch'" in script and "0/1" in script
+
+    # Eligibility uses saved selection, not unsaved register edits.
+    elig = script.split("function sgEligible", 1)[1].split("function ", 1)[0]
+    assert "savedSnap" in elig and "r.tier" in elig
+    assert "r.en" not in elig and "r.ro" not in elig
+    render = script.split("function renderSg", 1)[1].split("function ", 1)[0]
+    assert "sgEligible(r)" in render
+
+    # active:0 saved-awaiting-restart rendering and remaining seconds.
+    state = script.split("function sgStateText", 1)[1].split("function ", 1)[0]
+    assert "g.remaining" in state and "' (restart)'" in state
+    assert "!g.active" in state and "g.persist_failed" in state
+    assert "sgStateText(" in render
+
+    # Recover only for latched/recovery-relevant rows, never active safe rows.
+    can = script.split("function sgCanRecover", 1)[1].split("function ", 1)[0]
+    assert "g.latched" in can and "g.reset" in can
+    assert "canRecover" in render
+    assert "' <button type=\"button\" class=\"sg-rc\">Recover</button>':''" in render
+
+    # Dirty tracking and refresh preservation independent of register edits.
+    assert "sgDirty" in script and "Unsaved safeguard changes" in script
+    assert "Save/restart the register selection first." in script
+    assert "setInterval" not in html
+    apply = script.split("function applyStatus", 1)[1].split("function ", 1)[0]
+    assert "preserveEdits&&sgDirty" in apply and "updateSgStatus()" in apply
+    update = script.split("function updateSgStatus", 1)[1].split("function ", 1)[0]
+    assert "sg-state" in update and "textContent" in update
+    assert ".value=" not in update and ".checked=" not in update
+
+    # Safeguard controls never toggle register selection or Read-only.
     assert ".en=" not in change and ".ro=" not in change
     assert ".en=" not in render and ".ro=" not in render
 
-    # Latched removal and read-only pruning require confirmation.
+    # Selection save confirms before discarding dirty safeguard edits.
+    save_sel = script.split("S.onclick=", 1)[1].split("Q.oninput", 1)[0]
+    assert "if(sgDirty&&!confirm(" in save_sel
+    assert "unsaved safeguard changes" in save_sel
+
+    # Latched removal and truthful read-only pruning confirmations.
     save_sg = script.split("function saveSg", 1)[1].split("function ", 1)[0]
     assert "latched" in save_sg and "confirm(" in save_sg
-    prune_msg = "Saving selection prunes safeguards (latched lose latch) via Read-only/unselected:"
-    assert prune_msg in script
-    before, after = script.split("Saving selection prunes safeguards", 1)
-    prune = before[-300:] + after[:300]
-    assert "confirm(" in prune and ".latched" in prune
+    assert "Removing latched safeguard" in save_sg
+    assert "latched" in save_sel and "pruned" in save_sel
+    assert "if(latched.length)" in save_sel
+    assert "Latched safeguards lose their latch" in save_sel
+    assert "const lat=" not in save_sel
 
-    # Complete desired CSV, recovery based on returned text, refresh after.
+    # Specific validation errors and complete desired CSV.
     csv = script.split("function sgCsv", 1)[1].split("function ", 1)[0]
-    assert "*60" in csv and "join(',')" in csv and "SGL.children" in csv
-    reset = script.split("function resetSg", 1)[1].split("SGL.oninput", 1)[0]
-    assert "Recovery: '+" in reset.replace(" +", "+")
-    assert "sgPost('/heatwhisper/safeguards/reset'" in reset
-    assert "loadStatus(true)" in script
-    assert ".remaining?" in script
-    assert "setInterval" not in html
+    assert "Missing fallback for " in csv
+    assert "Missing timeout for " in csv
+    assert "Timeout must be 1..43200 whole minutes for " in csv
+    assert "m*60" in csv or "minutes*60" in csv
+    assert "join(',')" in csv and "SGL.querySelectorAll('.sg-row')" in csv
+    assert "g.errors" in save_sg
+
+    # Reset/retry reports returned text and refreshes status; busy gates buttons.
+    reset = script.split("function resetSg", 1)[1].split("function ", 1)[0]
+    assert "'reset'" in reset and "'retry queued'" in reset
+    assert "loadStatus(true)" in reset
+    assert "sgBusy=true" in save_sg and "sgBusy=false" in save_sg
+    assert "sgBusy=true" in reset and "sgBusy=false" in reset
+    assert "sgBusy" in script and "disabled=!can" in script
